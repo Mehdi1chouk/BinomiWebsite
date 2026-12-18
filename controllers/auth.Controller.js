@@ -186,7 +186,7 @@ exports.register = async (req, res) => {
       });
     }
 
-    // 8. Get photo path and validate image via YOLOv5 Flask API
+    // 8. Get photo path and validate image via the face AI API (CLIP + MTCNN)
     let photoPath = req.file.path;
 
     // multer accepts any file regardless of content — reject anything that
