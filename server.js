@@ -8,6 +8,12 @@ const mongoose = require('mongoose');
 const http = require('http'); // For creating the HTTP server
 const socketIO = require('./socketio'); // Import the Socket.IO configuration
 
+// In production every request arrives through Caddy (binomi-deploy). Without
+// this, req.ip is Caddy's address for everyone, so all visitors would share
+// one rate limit (5 sign-ups per 15 minutes for the whole site). 1 = trust
+// only the last proxy, the one that sets the real visitor address.
+app.set('trust proxy', 1);
+
 // Without this there was no record at all of what requests the server was
 // getting — a user reporting "it froze" was unverifiable. Logs every
 // request's method/path/status/timing, first so it catches everything

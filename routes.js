@@ -4,6 +4,7 @@ const authController = require('./controllers/auth.Controller')
 const notifController = require('./controllers/notification.Controller')
 const chatController = require('./controllers/chat.Controller')
 const multer = require('multer');
+const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
@@ -12,7 +13,13 @@ const { v4: uuidv4 } = require('uuid');
 // equivalent. Generates its own random filename (multer's default drops the
 // extension entirely, which would break anything downstream that assumes
 // one, like compressImage's `.jpg` swap).
-const randomFilename = (file) => `${uuidv4()}${path.extname(file.originalname)}`;
+// Only photo extensions are kept: these folders are public, and a file saved
+// as .html would be opened as a web page.
+const PHOTO_EXTENSION = /^\.(jpe?g|jfif|png|webp|avif)$/i;
+const randomFilename = (file) => {
+    const extension = path.extname(file.originalname);
+    return `${uuidv4()}${PHOTO_EXTENSION.test(extension) ? extension : '.img'}`;
+};
 
 const usersImagesStorage = multer.diskStorage({
     destination: (req, file, cb) => cb(null, './UsersImages'),
@@ -30,6 +37,25 @@ const uploadmiddleware = multer({ storage: usersImagesStorage, limits: { fileSiz
 // a 50MB TOTAL cap; multer's fileSize is per-file, so the count cap is what
 // keeps the worst case from growing unbounded).
 const uploadroomImages = multer({ storage: roomImagesStorage, limits: { fileSize: 50 * 1024 * 1024, files: 10 } });
+// These folders are public, so when a request is refused for any reason
+// (missing field, email already used, error...) its photos are deleted: they
+// may not even have been checked. Every route saves to the database last, so
+// after an error nothing refers to them. compressImage may already have
+// replaced the upload by a .jpg of the same name.
+const discardIfRefused = (req, res, next) => {
+    res.on('finish', () => {
+        if (res.statusCode < 400) return;
+        for (const { path: uploaded } of [req.file, ...(req.files || [])].filter(Boolean)) {
+            for (const file of new Set([uploaded, uploaded.replace(/\.[^./\\]+$/, '.jpg')])) {
+                fs.unlink(file, () => {});
+            }
+        }
+    });
+    next();
+};
+// Liveness test photos: small webcam frames, only needed for one check. Kept
+// in memory, never written to disk — UsersImages is publicly served.
+const uploadLivePhotos = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 3 } });
 const { verifytoken, requireAdmin, requireVerified } = require('./middlewares/AuthMiddleWare')
 const reportController = require('./controllers/report.Controller');
 const feedbackController = require('./controllers/feedback.Controller');
@@ -55,14 +81,15 @@ const authFormLimiter = rateLimit({
     legacyHeaders: false,
     message: { message: 'Trop de tentatives. Réessayez dans quelques minutes.' }
 });
-// /verify-face proxies every call to the Flask CLIP/facenet service — each
-// one is real CPU cost there, and without a cap an authenticated-but-stuck
-// liveness flow (or a scripted abuse attempt) could hammer it indefinitely.
-// Higher than authFormLimiter since a genuine user may need several retries
-// to get a good angle/lighting during the actual liveness challenge.
-const verifyFaceLimiter = rateLimit({
+// Each /verify-face call is real CPU cost on the face AI service, and each
+// new challenge is another draw of the random moves, so both are capped. High
+// enough for a genuine user who needs several tries to get the light right.
+// Counted per account (these routes run after verifytoken): people sharing an
+// internet connection don't use up each other's tries.
+const verificationLimiter = () => rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 20,
+    max: 15,
+    keyGenerator: (req) => String(req.user._id),
     standardHeaders: true,
     legacyHeaders: false,
     message: { message: 'Trop de tentatives de vérification. Réessayez dans quelques minutes.' }
@@ -72,7 +99,7 @@ module.exports = (server) => {
 
     //users
     server.get('/users', verifytoken,UserController.getAll)
-    server.put('/users/:id',verifytoken,uploadmiddleware.single('photo'),UserController.updateUser)
+    server.put('/users/:id',verifytoken,uploadmiddleware.single('photo'), discardIfRefused,UserController.updateUser)
     server.delete('/users/:id', verifytoken, UserController.deleteUser)
     server.patch('/users/:id/visibility', verifytoken, UserController.toggleVisibility)
     server.post('/users/filter', verifytoken, requireVerified, UserController.filterUser);
@@ -81,7 +108,8 @@ module.exports = (server) => {
     server.post('/report', verifytoken, requireVerified, authFormLimiter, reportController.reportUser);
 
     //photo verification
-    server.post('/verify-face', verifytoken, verifyFaceLimiter, uploadmiddleware.single('live'), verificationController.verifyFace);
+    server.post('/verify-face/challenge', verifytoken, verificationLimiter(), verificationController.startChallenge);
+    server.post('/verify-face', verifytoken, verificationLimiter(), uploadLivePhotos.array('photos', 3), verificationController.verifyFace);
 
     //web push
     server.get('/push/public-key', pushController.getPublicKey);
@@ -106,7 +134,7 @@ module.exports = (server) => {
 
 
     //auth
-    server.post('/register', authFormLimiter, uploadmiddleware.single('photo'),authController.register)
+    server.post('/register', authFormLimiter, uploadmiddleware.single('photo'), discardIfRefused,authController.register)
     server.post('/login', loginLimiter, authController.login)
     server.post('/forgot-password', authFormLimiter, authController.forgotPassword)
     server.post('/reset-password', authFormLimiter, authController.resetPassword)
@@ -134,8 +162,8 @@ module.exports = (server) => {
 
     server.get('/room', verifytoken, RoomController.getRoombyUserId)
     server.get('/Allrooms', verifytoken, RoomController.getAllRooms)
-    server.post('/room', verifytoken, requireVerified, uploadroomImages.array('photos', 10), RoomController.CreateRoom)
-    server.put('/room/:id',  verifytoken,requireVerified,uploadroomImages.array('photos', 10), RoomController.updateRoom)
+    server.post('/room', verifytoken, requireVerified, uploadroomImages.array('photos', 10), discardIfRefused, RoomController.CreateRoom)
+    server.put('/room/:id',  verifytoken,requireVerified,uploadroomImages.array('photos', 10), discardIfRefused, RoomController.updateRoom)
     server.delete('/room/:id', verifytoken, RoomController.deleteRoom)
     server.get('/room/:id', verifytoken, requireVerified, RoomController.getRoomById);
 

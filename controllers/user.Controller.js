@@ -3,7 +3,7 @@ const RoomModel = require('../models/Room.model')
 const { API_BASE_URL } = require('../utils/apiBaseUrl');
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { compressImage } = require('../utils/compressImage');
-const { rejectIfNotImage } = require('../utils/validateImage');
+const { rejectBadPhoto } = require('../utils/validateImage');
 const jwt = require('jsonwebtoken');
 
 let UsersList = [];
@@ -231,8 +231,9 @@ const updateUser = async (req, res) => {
             // when sharp can't process it — which would otherwise let a
             // non-image slip through as a "failed compression" rather than
             // being rejected outright.
-            if (!(await rejectIfNotImage(req.file.path))) {
-                return res.status(400).json({ success: false, message: 'Fichier image invalide.' });
+            const photoProblem = await rejectBadPhoto(req.file.path);
+            if (photoProblem) {
+                return res.status(400).json({ success: false, message: photoProblem });
             }
 
             // Remove the old profile image if it exists

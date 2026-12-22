@@ -11,8 +11,8 @@ const fs = require('fs');
 const path = require('path');
 let io;
 const BannedEmailModel = require('../models/BannedEmail.model')
-const { compressImage } = require('../utils/compressImage');
-const { rejectIfNotImage } = require('../utils/validateImage');
+const { compressImage, readForFaceAi } = require('../utils/compressImage');
+const { rejectBadPhoto } = require('../utils/validateImage');
 const { buildActionEmailHtml, LOGO_ATTACHMENT } = require('../utils/emailTemplate');
 
 // Tokens used to never expire, so a leaked/stolen token stayed valid forever.
@@ -190,14 +190,15 @@ exports.register = async (req, res) => {
     let photoPath = req.file.path;
 
     // multer accepts any file regardless of content — reject anything that
-    // doesn't actually decode as an image before it's ever sent to Flask or
-    // saved as this user's permanent profile photo.
-    if (!(await rejectIfNotImage(photoPath))) {
-      return res.status(400).send({ message: 'Fichier image invalide.' });
+    // isn't an accepted, reasonably sized photo before it's ever opened, sent
+    // to Flask or saved as this user's permanent profile photo.
+    const photoProblem = await rejectBadPhoto(photoPath);
+    if (photoProblem) {
+      return res.status(400).send({ message: photoProblem });
     }
 
     const form = new FormData();
-    form.append('image', fs.createReadStream(photoPath));
+    form.append('image', await readForFaceAi(photoPath), { filename: 'photo.jpg' });
 
     // Not hardcoded 127.0.0.1: that only ever reaches this same container
     // once Node and Flask run as separate Docker services — FLASK_API_URL
@@ -216,6 +217,12 @@ exports.register = async (req, res) => {
       if (err.response?.status === 422) {
         fs.unlinkSync(photoPath);
         return res.status(400).send({ message: err.response.data.message || 'Photo refusée.' });
+      }
+      // 400 = the face AI couldn't open the file: a photo problem the user
+      // can solve, not a server error.
+      if (err.response?.status === 400) {
+        fs.unlinkSync(photoPath);
+        return res.status(400).send({ message: 'Impossible de lire cette photo. Essayez avec une photo JPG ou PNG.' });
       }
       throw err;
     }

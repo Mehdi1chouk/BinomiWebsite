@@ -3,7 +3,7 @@ const UserModel = require("../models/User.model")
 const { API_BASE_URL } = require("../utils/apiBaseUrl");
 const { deleteUploadedFiles } = require("../utils/deleteUploadedFile");
 const { compressImage } = require("../utils/compressImage");
-const { isValidImage } = require("../utils/validateImage");
+const { photoProblem } = require("../utils/validateImage");
 const crypto = require('crypto');
 // Obfuscates MongoDB ObjectIds in room URLs so they aren't trivially
 // sequential/guessable — not a security boundary itself (every route here
@@ -223,9 +223,10 @@ const CreateRoom = async (req, res) => {
             // when sharp can't process it — reject non-images outright
             // instead of letting them slip through as room photos.
             for (const photo of req.files) {
-                if (!(await isValidImage(photo.path))) {
+                const problem = await photoProblem(photo.path);
+                if (problem) {
                     deleteUploadedFiles(req.files);
-                    return res.status(400).json({ message: 'Une ou plusieurs photos ne sont pas des images valides.' });
+                    return res.status(400).json({ message: `${photo.originalname} : ${problem}` });
                 }
             }
 
@@ -360,9 +361,10 @@ const updateRoom = async (req, res) => {
         // Case 2: Add any new photos
         if (req.files && req.files.length > 0) {
             for (const photo of req.files) {
-                if (!(await isValidImage(photo.path))) {
+                const problem = await photoProblem(photo.path);
+                if (problem) {
                     deleteUploadedFiles(req.files);
-                    return res.status(400).json({ message: 'Une ou plusieurs photos ne sont pas des images valides.' });
+                    return res.status(400).json({ message: `${photo.originalname} : ${problem}` });
                 }
             }
 

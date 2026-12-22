@@ -2,6 +2,19 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 
+// No cache of opened files: it kept photos locked on Windows, so originals
+// could not be deleted after being re-saved as JPEG.
+sharp.cache({ files: 0 });
+
+// One photo at a time: each can need a few hundred MB (see validateImage.js),
+// so several arriving together must wait their turn instead of adding up.
+let queue = Promise.resolve();
+const oneAtATime = (job) => {
+    const result = queue.then(job);
+    queue = result.catch(() => {});
+    return result;
+};
+
 // A phone photo lands here raw — often 3-8MB straight off the camera — and
 // then sits on disk forever (nothing else in this app shrinks it). Resizing
 // to what the UI actually displays and re-encoding as JPEG cuts that by
@@ -18,11 +31,11 @@ const compressImage = async (filePath, { maxDimension = 1600, quality = 80 } = {
     const targetPath = filePath.replace(/\.[^./\\]+$/, '.jpg');
     const tmpPath = `${targetPath}.${Date.now()}.tmp`;
 
-    await sharp(filePath)
+    await oneAtATime(() => sharp(filePath)
         .rotate() // apply EXIF orientation before it gets stripped
         .resize({ width: maxDimension, height: maxDimension, fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality })
-        .toFile(tmpPath);
+        .toFile(tmpPath));
 
     await fs.promises.rename(tmpPath, targetPath);
 
@@ -33,4 +46,17 @@ const compressImage = async (filePath, { maxDimension = 1600, quality = 80 } = {
     return targetPath;
 };
 
-module.exports = { compressImage };
+// Formats the face AI service can open.
+const AI_FORMATS = ['jpeg', 'png', 'webp'];
+
+// The photo as the face AI can read it. Pictures saved from the web are often
+// AVIF: browsers and sharp open it, the face AI doesn't, so anything it can't
+// read is sent as JPEG instead. Full size and high quality: the AI must judge
+// the real photo, not a compressed one.
+const readForFaceAi = async (filePath) => {
+    const { format } = await sharp(filePath).metadata();
+    if (AI_FORMATS.includes(format)) return fs.promises.readFile(filePath);
+    return oneAtATime(() => sharp(filePath).rotate().flatten({ background: '#fff' }).jpeg({ quality: 95 }).toBuffer());
+};
+
+module.exports = { compressImage, readForFaceAi };
