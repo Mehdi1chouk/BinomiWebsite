@@ -7,6 +7,7 @@ const AdminActionModel = require('../models/AdminAction.model');
 const ChatModel = require('../models/Chat.model');
 const PushSubscriptionModel = require('../models/PushSubscription.model');
 const { getIO } = require('../socketio');
+const { convertInterests } = require('../utils/convertInterests');
 const { API_BASE_URL } = require('../utils/apiBaseUrl');
 const { deleteUploadedFile, deleteUploadedFiles } = require('../utils/deleteUploadedFile');
 const { sendPushToUser, sendPushToUsers } = require('../utils/sendPushNotification');
@@ -358,6 +359,7 @@ exports.setVerification = async (req, res) => {
     }
 
     await UserModel.findByIdAndUpdate(userId, { isVerified: !!isVerified });
+    if (isVerified) await convertInterests(userId);
     await logAdminAction(req.user._id, isVerified ? 'verify' : 'unverify', 'user', userId, null);
 
     res.status(200).json({ success: true, message: isVerified ? 'Utilisateur vérifié' : 'Vérification retirée' });

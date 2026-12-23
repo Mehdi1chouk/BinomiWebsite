@@ -7,6 +7,8 @@ const Schema = mongoose.Schema({
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
     ticket: { type: String, required: true },
     moves: { type: [String], required: true },
+    // Version of the pending photo being tested, or null for the current photo.
+    newPhoto: { type: String, default: null },
     expiresAt: { type: Date, required: true }
 });
 

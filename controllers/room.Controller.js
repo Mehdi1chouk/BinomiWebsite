@@ -696,8 +696,7 @@ const decrementCurrentUserOccupants = async (req, res) => {
             const NotificationModel = require('../models/Notification.model');
             const { getIO } = require('../socketio');
             const { sendPushToUser } = require('../utils/sendPushNotification');
-            const { API_BASE_URL } = require('../utils/apiBaseUrl');
-            const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\/g, '/')}` : null);
+            const { photoUrlForUser } = require('../utils/photoUrl');
 
             const owner = await UserModel.findById(req.user._id).select('firstname photo');
             const removalNotification = new NotificationModel({
@@ -712,7 +711,7 @@ const decrementCurrentUserOccupants = async (req, res) => {
             const io = getIO();
             io.to(occupantId.toString()).emit('receive_notification', {
                 _id: removalNotification._id,
-                sender: { _id: req.user._id, firstname: owner?.firstname, photo: resolvePhotoUrl(owner?.photo) },
+                sender: { _id: req.user._id, firstname: owner?.firstname, photo: await photoUrlForUser(occupantId, owner?.photo) },
                 receiverId: occupantId,
                 message: removalNotification.message,
                 createdAt: removalNotification.createdAt,

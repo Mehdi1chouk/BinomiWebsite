@@ -61,6 +61,7 @@ const reportController = require('./controllers/report.Controller');
 const feedbackController = require('./controllers/feedback.Controller');
 const adminController = require('./controllers/admin.Controller');
 const verificationController = require('./controllers/verification.Controller');
+const blurredPhotoController = require('./controllers/blurredPhoto.Controller');
 const pushController = require('./controllers/push.Controller');
 const rateLimit = require('express-rate-limit');
 
@@ -94,12 +95,31 @@ const verificationLimiter = () => rateLimit({
     legacyHeaders: false,
     message: { message: 'Trop de tentatives de vérification. Réessayez dans quelques minutes.' }
 });
+// Each new photo goes through the face AI. Changes without a photo don't count.
+const photoChangeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    skip: (req) => !req.file,
+    keyGenerator: (req) => String(req.user._id),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Vous avez essayé beaucoup de photos. Réessayez dans quelques minutes.' }
+});
+// These messages are anonymous, so nobody may send them in bulk.
+const interestLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    max: 30,
+    keyGenerator: (req) => String(req.user._id),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Vous avez signalé votre intérêt à beaucoup de personnes. Réessayez plus tard.' }
+});
 module.exports = (server) => {
 
 
     //users
     server.get('/users', verifytoken,UserController.getAll)
-    server.put('/users/:id',verifytoken,uploadmiddleware.single('photo'), discardIfRefused,UserController.updateUser)
+    server.put('/users/:id',verifytoken,uploadmiddleware.single('photo'), discardIfRefused, photoChangeLimiter, UserController.updateUser)
     server.delete('/users/:id', verifytoken, UserController.deleteUser)
     server.patch('/users/:id/visibility', verifytoken, UserController.toggleVisibility)
     server.post('/users/filter', verifytoken, requireVerified, UserController.filterUser);
@@ -110,6 +130,11 @@ module.exports = (server) => {
     //photo verification
     server.post('/verify-face/challenge', verifytoken, verificationLimiter(), verificationController.startChallenge);
     server.post('/verify-face', verifytoken, verificationLimiter(), uploadLivePhotos.array('photos', 3), verificationController.verifyFace);
+
+    //what unverified visitors get instead of a profile photo
+    server.get('/blurred-photos/:token', blurredPhotoController.getBlurredPhoto);
+
+    server.delete('/verify-face/new-photo', verifytoken, verificationController.discardNewPhoto);
 
     //web push
     server.get('/push/public-key', pushController.getPublicKey);
@@ -165,10 +190,10 @@ module.exports = (server) => {
     server.post('/room', verifytoken, requireVerified, uploadroomImages.array('photos', 10), discardIfRefused, RoomController.CreateRoom)
     server.put('/room/:id',  verifytoken,requireVerified,uploadroomImages.array('photos', 10), discardIfRefused, RoomController.updateRoom)
     server.delete('/room/:id', verifytoken, RoomController.deleteRoom)
-    server.get('/room/:id', verifytoken, requireVerified, RoomController.getRoomById);
+    server.get('/room/:id', verifytoken, RoomController.getRoomById);
 
     server.put("/room/archive/:id",verifytoken,RoomController.archiveRoom);
-    server.put('/room/:id/reactivate', verifytoken, RoomController.reactivateRoom);
+    server.put('/room/:id/reactivate', verifytoken, requireVerified, RoomController.reactivateRoom);
     //server.get('/room/encoded/:encodedId', RoomController.getRoomByEncodedId);
 
     server.get('/room/current',verifytoken,RoomController.getCurrentUserRoom);
@@ -187,10 +212,11 @@ module.exports = (server) => {
     // For sending a notification
     server.post('/notif', verifytoken, requireVerified, notifController.sendNotification);
     server.post('/notif/binome', verifytoken, requireVerified, notifController.proposeBinome);
+    server.post('/notif/interest', verifytoken, requireVerified, interestLimiter, notifController.sendInterest);
     server.get('/notifications', verifytoken, notifController.getNotifications);
     server.get('/notifications/unread-count', verifytoken, notifController.getUnreadNotificationsCount);
     server.post('/notifications/mark-all-read', verifytoken, notifController.markAllNotificationsAsRead);
-    server.post('/notifications/:notificationId/accept', verifytoken, notifController.acceptNotification);
+    server.post('/notifications/:notificationId/accept', verifytoken, requireVerified, notifController.acceptNotification);
     server.post('/notifications/:notificationId/refuse', verifytoken, notifController.refuseNotification);
     server.delete('/notifications/:notificationId', verifytoken,notifController.deleteNotification);
 

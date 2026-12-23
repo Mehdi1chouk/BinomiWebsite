@@ -1,16 +1,16 @@
 const UserModel = require('../models/User.model');
 const RoomModel = require('../models/Room.model')
-const { API_BASE_URL } = require('../utils/apiBaseUrl');
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { compressImage } = require('../utils/compressImage');
-const { rejectBadPhoto } = require('../utils/validateImage');
+const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
+const PendingPhotoModel = require('../models/PendingPhoto.model');
+const { PENDING_MINUTES } = require('../models/PendingPhoto.model');
+const { v4: uuidv4 } = require('uuid');
+const { photoUrl, photoUrlFor } = require('../utils/photoUrl');
 const jwt = require('jsonwebtoken');
 
 let UsersList = [];
 const fs = require('fs');
-const path = require('path');
-
-const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\/g, '/')}` : null);
 
 // A user can be linked to a room either as its owner (user_id) or as
 // someone who accepted a 'binome' proposal into it (occupants[]) — both
@@ -20,7 +20,7 @@ const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\
 // still has open spots: once full there's no one left to recruit.
 const EMPTY_ROOM_INFO = { roomId: null, coOccupants: [], roomSpotsLeft: null, isRoomOwner: false };
 
-const getUserRoomInfo = async (userId) => {
+const getUserRoomInfo = async (userId, viewer) => {
     const room = await RoomModel.findOne({
         $or: [{ user_id: userId }, { occupants: userId }]
     })
@@ -42,7 +42,7 @@ const getUserRoomInfo = async (userId) => {
                 _id: member._id,
                 firstname: member.firstname,
                 lastname: member.lastname,
-                photo: resolvePhotoUrl(member.photo)
+                photo: photoUrlFor(viewer, member.photo)
             }));
     }
 
@@ -65,7 +65,7 @@ const getUserRoomInfo = async (userId) => {
 // thousands, and firing a DB round-trip per row for room info doesn't scale
 // — this fetches every relevant room in a single query and derives each
 // user's info from an in-memory map instead.
-const getRoomInfoMapForUsers = async (userIds) => {
+const getRoomInfoMapForUsers = async (userIds, viewer) => {
     const ids = userIds.map((id) => id.toString());
     const rooms = await RoomModel.find({
         $or: [{ user_id: { $in: ids } }, { occupants: { $in: ids } }]
@@ -92,7 +92,7 @@ const getRoomInfoMapForUsers = async (userIds) => {
                         _id: member._id,
                         firstname: member.firstname,
                         lastname: member.lastname,
-                        photo: resolvePhotoUrl(member.photo)
+                        photo: photoUrlFor(viewer, member.photo)
                     }));
             }
 
@@ -135,18 +135,19 @@ const getArchivedOwnedRoomMap = async (userIds) => {
     return map;
 };
 
+// What other users may receive about someone: never their email.
+const PUBLIC_FIELDS = '-password -resetKey -resetTimeout -tokenVersion -__v -email -banReason';
+// Also decides who is kept when a list reaches its size limit.
+const VERIFIED_FIRST = { isVerified: -1, _id: 1 };
+
 const getAll = async (req, res) => {
     try {
-      // Unverified viewers can browse everyone (verified and unverified) —
-      // they just can't filter, message, or see house details, per the
-      // requireVerified gates elsewhere. Verified viewers only see verified
-      // profiles, so a lapsed/unverified account (e.g. after a photo change)
-      // drops out of their feed immediately.
-      const viewer = await UserModel.findById(req.user._id).select('isVerified');
+      // Everyone sees everyone, verified profiles first; only verified users
+      // can act (contact, message, publish a house...), per the
+      // requireVerified gates in routes.js. Unverified viewers get blurred
+      // photos: anyone can sign up with a false gender, so real faces are
+      // only shown to people who proved who they are.
       const query = { role: { $ne: 'admin' }, isBanned: { $ne: true }, isHidden: { $ne: true } };
-      if (viewer?.isVerified) {
-        query.isVerified = true;
-      }
 
       // Excludes password/resetKey/tokenVersion — this was previously a
       // plain find() with no projection, sending every user's bcrypt hash
@@ -158,18 +159,19 @@ const getAll = async (req, res) => {
       // query/payload size can't grow without bound as the user base does;
       // revisit with real pagination if that ever actually gets reached.
       const usersList = await UserModel.find(query)
-        .select('-password -resetKey -resetTimeout -tokenVersion -__v')
+        .select(PUBLIC_FIELDS)
+        .sort(VERIFIED_FIRST)
         .limit(300)
         .lean();
 
       const userIds = usersList.map((user) => user._id);
       const [roomInfoMap, archivedOwnedRoomMap] = await Promise.all([
-        getRoomInfoMapForUsers(userIds),
+        getRoomInfoMapForUsers(userIds, req.user),
         getArchivedOwnedRoomMap(userIds),
       ]);
       const usersWithRooms = usersList.map((user) => ({
         ...user,
-        photo: resolvePhotoUrl(user.photo),
+        photo: photoUrlFor(req.user, user.photo),
         ...(roomInfoMap.get(user._id.toString()) ?? EMPTY_ROOM_INFO),
         archivedOwnedRoomId: archivedOwnedRoomMap.get(user._id.toString()) ?? null,
       }));
@@ -224,33 +226,39 @@ const updateUser = async (req, res) => {
             if (req.body[field] !== undefined) updatedData[field] = req.body[field];
         }
 
-        // Only update photo if a new one is provided
+        let testRequired = false;
         if (req.file) {
-            // multer accepts any file regardless of content, and
-            // compressImage's own fallback below silently keeps the RAW file
-            // when sharp can't process it — which would otherwise let a
-            // non-image slip through as a "failed compression" rather than
-            // being rejected outright.
-            const photoProblem = await rejectBadPhoto(req.file.path);
-            if (photoProblem) {
-                return res.status(400).json({ success: false, message: photoProblem });
+            // Nobody else, admins included, can answer for someone's face.
+            if (req.user._id.toString() !== req.params.id) {
+                return res.status(403).json({ success: false, message: 'Not authorized to change this photo' });
             }
 
-            // Remove the old profile image if it exists
-            if (user.photo) {
-                const oldImagePath = path.join(__dirname, '../', user.photo);
-                if (fs.existsSync(oldImagePath)) {
-                    fs.unlinkSync(oldImagePath);
-                }
+            let problem;
+            try {
+                problem = await checkProfilePhoto(req.file.path);
+            } catch (error) {
+                console.error('Photo check unavailable:', error.message);
+                return res.status(503).json({ success: false, message: 'La vérification des photos est momentanément indisponible. Réessayez dans quelques minutes.' });
+            }
+            if (problem) {
+                return res.status(400).json({ success: false, message: problem });
             }
 
-            // Save new image path — the previous face verification (if any)
-            // was tied to the OLD photo, so it no longer proves anything
-            // about this one.
-            // A failed compression (e.g. an unsupported format) shouldn't
-            // block the profile update — fall back to the raw upload.
-            updatedData.photo = await compressImage(req.file.path, { maxDimension: 800 }).catch(() => req.file.path);
-            updatedData.isVerified = false;
+            const newPhoto = await compressImage(req.file.path, { maxDimension: 800 });
+            if (user.isVerified) {
+                // Their badge vouches for the current photo, so it stays in
+                // place until the camera test proves the new one is them too
+                // (see verification.Controller.js).
+                const image = await fs.promises.readFile(newPhoto);
+                await fs.promises.unlink(newPhoto);
+                await PendingPhotoModel.updateOne({ user: user._id }, {
+                    $set: { image, version: uuidv4(), expiresAt: new Date(Date.now() + PENDING_MINUTES * 60 * 1000) }
+                }, { upsert: true });
+                testRequired = true;
+            } else {
+                updatedData.photo = newPhoto;
+                updatedData.isVerified = false;
+            }
         }
 
         // Update user with new data
@@ -259,8 +267,10 @@ const updateUser = async (req, res) => {
             updatedData,
             { new: true, runValidators: true }
         ).select('-password -resetKey -resetTimeout -tokenVersion -__v');
+        if (updatedData.photo) deleteUploadedFile(user.photo);
 
-        res.status(200).json({ success: true, data: result });
+        // 202: accepted, but the new photo is not in place yet.
+        res.status(testRequired ? 202 : 200).json({ success: true, testRequired, data: result });
 
     } catch (err) {
         res.status(422).json({
@@ -309,29 +319,16 @@ const getUserById = async (req, res) => {
         // route) could read their live password-reset token straight out of
         // the JSON and use it with /reset-password for a full takeover,
         // after just triggering /forgot-password for that email themselves.
+        const isSelf = req.user._id.toString() === req.params.id;
         const user = await UserModel.findById(req.params.id)
-            .select('-password -resetKey -resetTimeout -tokenVersion -__v')
+            .select(isSelf ? '-password -resetKey -resetTimeout -tokenVersion -__v' : PUBLIC_FIELDS)
             .lean();
 
         if (!user) {
             return res.status(404).send({ message: 'User not found' });
         }
 
-        // An unverified profile is unreachable to VERIFIED viewers (matches
-        // them never seeing it in the list either), but stays reachable to
-        // unverified viewers — who see everyone — and to its own owner.
-        const isSelf = req.user?._id?.toString() === req.params.id;
-        if (!isSelf && !user.isVerified) {
-            const viewer = await UserModel.findById(req.user._id).select('isVerified');
-            if (viewer?.isVerified) {
-                return res.status(404).send({ message: 'User not found' });
-            }
-        }
-
-        // Format photo URL
-        if (user.photo) {
-            user.photo = `${API_BASE_URL}/${user.photo.replace(/\\/g, "/")}`;
-        }
+        user.photo = isSelf ? photoUrl(user.photo) : photoUrlFor(req.user, user.photo);
 
         // Find Room by User ID
         const room = await RoomModel.findOne({ user_id: req.params.id })
@@ -401,7 +398,7 @@ const filterUser = async (req, res) => {
       gender // Add gender to the destructured parameters
     } = req.body;
 
-    let query = { role: { $ne: 'admin' }, isBanned: { $ne: true }, isVerified: true, isHidden: { $ne: true } };
+    let query = { role: { $ne: 'admin' }, isBanned: { $ne: true }, isHidden: { $ne: true } };
 
     // Basic filters
     if (governorate) query.governorate = governorate;
@@ -440,19 +437,20 @@ const filterUser = async (req, res) => {
     // projection at all before, so every filtered-search result included
     // every matched user's password hash.
     let filteredUsers = await UserModel.find(query)
-      .select('-password -resetKey -resetTimeout -tokenVersion -__v')
+      .select(PUBLIC_FIELDS)
+      .sort(VERIFIED_FIRST)
       .limit(300);
 
     // Apply room-based filters and transform photo URLs
     const applyRoomFilters = async (users) => {
       const ids = users.map(user => user._id);
       const [roomInfoMap, archivedOwnedRoomMap] = await Promise.all([
-        getRoomInfoMapForUsers(ids),
+        getRoomInfoMapForUsers(ids, req.user),
         getArchivedOwnedRoomMap(ids),
       ]);
       return users.map(user => ({
         ...user.toObject(), // Convert Mongoose document to plain JavaScript object
-        photo: resolvePhotoUrl(user.photo),
+        photo: photoUrlFor(req.user, user.photo),
         ...(roomInfoMap.get(user._id.toString()) ?? EMPTY_ROOM_INFO),
         archivedOwnedRoomId: archivedOwnedRoomMap.get(user._id.toString()) ?? null,
       }));

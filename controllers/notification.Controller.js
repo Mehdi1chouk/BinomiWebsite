@@ -1,12 +1,12 @@
+const mongoose = require('mongoose');
 const NotificationModel = require('../models/Notification.model');
 const UserModel = require("../models/User.model");
 const { getIO } = require('../socketio'); // Import Socket.IO instance
 const ChatModel = require('../models/Chat.model');
 const RoomModel = require('../models/Room.model');
-const { API_BASE_URL } = require('../utils/apiBaseUrl');
+const { photoUrl, photoUrlFor, photoUrlForUser } = require('../utils/photoUrl');
 const { sendPushToUser } = require('../utils/sendPushNotification');
-
-const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\/g, '/')}` : null);
+const { convertInterests } = require('../utils/convertInterests');
 
 // const sendNotification = async(req, res) => {
 //     try {
@@ -60,6 +60,8 @@ const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\
 
 // Add these new functions to your existing notification controller
 
+const RECEIVER_NOT_VERIFIED = "Cette personne n'a pas encore vérifié son profil : elle ne peut pas recevoir de demandes.";
+
 // Check relationship status between two users
 
 
@@ -100,7 +102,13 @@ const checkNotificationStatus = async (req, res) => {
       ]
     });
 
+    // Only ever answers "did I already send one": telling someone that a given
+    // person is interested in them would give away the anonymous sender.
+    const otherId = req.user._id === senderId ? receiverId : senderId;
+    const interestSent = await NotificationModel.exists({ type: 'interest', sender: req.user._id, receiver: otherId });
+
     res.json({
+      interestSent: !!interestSent,
       hasPending: !!pendingNotification,
       hasAccepted: !!acceptedNotification,
       relationshipStatus: acceptedNotification ? 'friends' : (pendingNotification ? 'pending' : 'none')
@@ -129,6 +137,9 @@ const sendNotification = async (req, res) => {
 
     if (!sender || !receiver) {
       return res.status(404).json({ message: 'Sender or Receiver not found' });
+    }
+    if (!receiver.isVerified) {
+      return res.status(403).json({ message: RECEIVER_NOT_VERIFIED });
     }
 
     // Check if there's already a pending or accepted contact notification between these users
@@ -163,7 +174,8 @@ const sendNotification = async (req, res) => {
     const populatedNotification = await NotificationModel.findById(notification._id)
       .populate('sender', 'firstname lastname photo');
     const senderPayload = populatedNotification.sender.toObject();
-    senderPayload.photo = resolvePhotoUrl(senderPayload.photo);
+    // Real photo: the receiver is verified (checked above).
+    senderPayload.photo = photoUrl(senderPayload.photo);
 
     // Targeted at the receiver only — every other emit in this file already
     // does this (io.to(...)); this was the one spot still broadcasting to
@@ -199,6 +211,60 @@ const sendNotification = async (req, res) => {
   }
 };
 
+// Unverified people can't be invited: they couldn't answer. This tells one of
+// them that somebody would like to, without saying who, so they get verified.
+const sendInterest = async (req, res) => {
+  try {
+    const { receiverId } = req.body;
+    if (!mongoose.isValidObjectId(receiverId) || String(receiverId) === String(req.user._id)) {
+      return res.status(400).json({ message: 'receiverId invalide' });
+    }
+
+    const receiver = await UserModel.findOne({ _id: receiverId, role: { $ne: 'admin' }, isBanned: { $ne: true } })
+      .select('isVerified');
+    if (!receiver) {
+      return res.status(404).json({ message: 'Utilisateur introuvable' });
+    }
+    if (receiver.isVerified) {
+      return res.status(409).json({ message: 'Cette personne est maintenant vérifiée : vous pouvez la contacter.' });
+    }
+    if (await NotificationModel.exists({ type: 'interest', sender: req.user._id, receiver: receiverId })) {
+      return res.status(409).json({ message: 'Vous avez déjà signalé votre intérêt à cette personne.' });
+    }
+
+    const notification = await NotificationModel.create({
+      sender: req.user._id,
+      receiver: receiverId,
+      message: 'Quelqu\'un souhaite vous contacter. Vérifiez votre profil pour savoir qui.',
+      type: 'interest',
+      status: 'accepted',
+      nameWillBeShown: true
+    });
+
+    getIO().to(String(receiverId)).emit('receive_notification', {
+      _id: notification._id,
+      sender: {},
+      receiverId,
+      message: notification.message,
+      createdAt: notification.createdAt,
+      type: notification.type
+    });
+    sendPushToUser(receiverId, {
+      title: 'Quelqu\'un s\'intéresse à votre profil',
+      body: notification.message,
+      url: '/app/notifications'
+    }).catch(() => {});
+
+    // In case they got verified during this request; does nothing otherwise.
+    await convertInterests(receiverId);
+
+    res.status(200).json({ message: 'Intérêt envoyé' });
+  } catch (error) {
+    console.error('Error sending interest:', error);
+    res.status(500).json({ message: 'Une erreur est survenue.' });
+  }
+};
+
 // Propose becoming binômes — the counterpart must separately confirm via
 // acceptNotification before the room actually gains an occupant.
 const proposeBinome = async (req, res) => {
@@ -219,6 +285,9 @@ const proposeBinome = async (req, res) => {
 
     if (!sender || !receiver) {
       return res.status(404).json({ message: 'Utilisateur introuvable' });
+    }
+    if (!receiver.isVerified) {
+      return res.status(403).json({ message: RECEIVER_NOT_VERIFIED });
     }
 
     if (!room) {
@@ -268,7 +337,8 @@ const proposeBinome = async (req, res) => {
     const populatedNotification = await NotificationModel.findById(notification._id)
       .populate('sender', 'firstname lastname photo');
     const senderPayload = populatedNotification.sender.toObject();
-    senderPayload.photo = resolvePhotoUrl(senderPayload.photo);
+    // Real photo: the receiver is verified (checked above).
+    senderPayload.photo = photoUrl(senderPayload.photo);
 
     const io = getIO();
     io.to(receiverId.toString()).emit('receive_notification', {
@@ -333,8 +403,11 @@ const getNotifications = async(req, res) => {
 
         const resolvedNotifications = notifications.map((notification) => {
             const plain = notification.toObject();
-            if (plain.sender) {
-                plain.sender.photo = resolvePhotoUrl(plain.sender.photo);
+            if (plain.type === 'interest') {
+                // Anonymous on purpose: the name must never reach the browser.
+                plain.sender = {};
+            } else if (plain.sender) {
+                plain.sender.photo = photoUrlFor(req.user, plain.sender.photo);
             }
             return plain;
         });
@@ -386,6 +459,11 @@ const acceptNotification = async (req, res) => {
 
     if (!notification) {
       return res.status(404).json({ message: 'Notification not found' });
+    }
+
+    // Accepting an "interest" would open a chat with its anonymous sender.
+    if (notification.type !== 'contact' && notification.type !== 'binome') {
+      return res.status(400).json({ message: 'Cette notification ne peut pas être acceptée.' });
     }
 
     if (notification.type === 'binome') {
@@ -484,7 +562,7 @@ const acceptNotification = async (req, res) => {
       const io = getIO();
       io.to(notification.sender.toString()).emit('receive_notification', {
         _id: confirmationNotification._id,
-        sender: { _id: userId, firstname: accepter?.firstname, photo: resolvePhotoUrl(accepter?.photo) },
+        sender: { _id: userId, firstname: accepter?.firstname, photo: await photoUrlForUser(notification.sender, accepter?.photo) },
         receiverId: notification.sender,
         message: confirmationNotification.message,
         createdAt: confirmationNotification.createdAt,
@@ -545,7 +623,7 @@ const acceptNotification = async (req, res) => {
     const ioForContact = getIO();
     ioForContact.to(notification.sender.toString()).emit('receive_notification', {
       _id: contactAcceptedNotification._id,
-      sender: { _id: userId, firstname: accepterUser?.firstname, photo: resolvePhotoUrl(accepterUser?.photo) },
+      sender: { _id: userId, firstname: accepterUser?.firstname, photo: await photoUrlForUser(notification.sender, accepterUser?.photo) },
       receiverId: notification.sender,
       message: contactAcceptedNotification.message,
       createdAt: contactAcceptedNotification.createdAt,
@@ -615,7 +693,7 @@ const acceptNotification = async (req, res) => {
         const io = getIO();
         io.to(notification.sender.toString()).emit('receive_notification', {
           _id: rejectionNotification._id,
-          sender: { _id: userId, firstname: rejecter?.firstname, photo: resolvePhotoUrl(rejecter?.photo) },
+          sender: { _id: userId, firstname: rejecter?.firstname, photo: await photoUrlForUser(notification.sender, rejecter?.photo) },
           receiverId: notification.sender,
           message,
           createdAt: rejectionNotification.createdAt,
@@ -673,5 +751,5 @@ const deleteNotification = async (req, res) => {
 };
 
 
-module.exports = { sendNotification,getNotifications,acceptNotification,refuseNotification,deleteNotification,
+module.exports = { sendNotification,sendInterest,getNotifications,acceptNotification,refuseNotification,deleteNotification,
   checkNotificationStatus,checkExistingConversation,proposeBinome,getUnreadNotificationsCount,markAllNotificationsAsRead }

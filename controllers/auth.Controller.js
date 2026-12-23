@@ -5,14 +5,10 @@ const jwt = require('jsonwebtoken');
 const uuid = require('uuid');
 const { transporter } = require('./config')
 const socketIO = require('../socketio');
-const axios = require('axios');
-const FormData = require('form-data');
-const fs = require('fs');
-const path = require('path');
 let io;
 const BannedEmailModel = require('../models/BannedEmail.model')
-const { compressImage, readForFaceAi } = require('../utils/compressImage');
-const { rejectBadPhoto } = require('../utils/validateImage');
+const { compressImage } = require('../utils/compressImage');
+const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
 const { buildActionEmailHtml, LOGO_ATTACHMENT } = require('../utils/emailTemplate');
 
 // Tokens used to never expire, so a leaked/stolen token stayed valid forever.
@@ -189,55 +185,13 @@ exports.register = async (req, res) => {
     // 8. Get photo path and validate image via the face AI API (CLIP + MTCNN)
     let photoPath = req.file.path;
 
-    // multer accepts any file regardless of content — reject anything that
-    // isn't an accepted, reasonably sized photo before it's ever opened, sent
-    // to Flask or saved as this user's permanent profile photo.
-    const photoProblem = await rejectBadPhoto(photoPath);
+    // A refused upload is deleted by discardIfRefused (routes.js).
+    const photoProblem = await checkProfilePhoto(photoPath);
     if (photoProblem) {
       return res.status(400).send({ message: photoProblem });
     }
 
-    const form = new FormData();
-    form.append('image', await readForFaceAi(photoPath), { filename: 'photo.jpg' });
-
-    // Not hardcoded 127.0.0.1: that only ever reaches this same container
-    // once Node and Flask run as separate Docker services — FLASK_API_URL
-    // (e.g. http://flask-api:5000) is what actually resolves to the Flask
-    // container. Falls back to loopback for local dev without Docker.
-    let response;
-    try {
-      response = await axios.post(`${process.env.FLASK_API_URL || 'http://127.0.0.1:5000'}/predict`, form, {
-        headers: form.getHeaders(),
-      });
-    } catch (err) {
-      // Flask now rejects 0-face/multi-face photos with a 422 — without this,
-      // axios throwing on that non-2xx fell straight into the outer catch
-      // block below and surfaced as a generic 500 "Registration failed"
-      // instead of the specific, actionable reason.
-      if (err.response?.status === 422) {
-        fs.unlinkSync(photoPath);
-        return res.status(400).send({ message: err.response.data.message || 'Photo refusée.' });
-      }
-      // 400 = the face AI couldn't open the file: a photo problem the user
-      // can solve, not a server error.
-      if (err.response?.status === 400) {
-        fs.unlinkSync(photoPath);
-        return res.status(400).send({ message: 'Impossible de lire cette photo. Essayez avec une photo JPG ou PNG.' });
-      }
-      throw err;
-    }
-
-    const { prediction, probabilities } = response.data;
-
-    if (prediction !== 'a real human') {
-      // Delete the uploaded file (cleanup)
-      fs.unlinkSync(photoPath);
-      return res.status(400).send({
-        message: 'Profile photo not accepted! Try another one.'
-      });
-    }
-
-    // Compressed only after the liveness check above, which needs the raw
+    // Compressed only after the check above, which needs the raw
     // upload — this photo is kept long-term as both the profile picture and
     // the face-verification anchor, so it's worth shrinking. A compression
     // failure shouldn't block signup — fall back to the raw upload.

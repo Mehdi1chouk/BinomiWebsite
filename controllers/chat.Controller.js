@@ -3,7 +3,7 @@ const NotificationModel = require('../models/Notification.model');
 const UserModel = require("../models/User.model");
 const { getIO } = require('../socketio'); // Import Socket.IO instance
 const mongoose = require('mongoose');
-const { API_BASE_URL } = require('../utils/apiBaseUrl');
+const { photoUrlFor } = require('../utils/photoUrl');
 const { sendPushToUser } = require('../utils/sendPushNotification');
 
 
@@ -108,18 +108,7 @@ exports.getConversations = async (req, res) => {
           $project: {
             id: "$_id",
             userName: { $arrayElemAt: ["$userData.firstname", 0] },
-            userImage: {
-              $cond: [
-                { $ne: [{ $arrayElemAt: ["$userData.photo", 0] }, null] },
-                {
-                  $concat: [
-                    `${API_BASE_URL}/`,
-                    { $replaceOne: { input: { $arrayElemAt: ["$userData.photo", 0] }, find: "\\", replacement: "/" } }
-                  ]
-                },
-                null
-              ]
-            },
+            photo: { $arrayElemAt: ["$userData.photo", 0] },
             lastMessage: 1,
             lastMessageDate: 1,
             unreadCount: 1
@@ -139,8 +128,9 @@ exports.getConversations = async (req, res) => {
       });
       const proposerIds = new Set(proposers.map(String));
 
-      res.status(200).json(conversations.map((conversation) => ({
+      res.status(200).json(conversations.map(({ photo, ...conversation }) => ({
         ...conversation,
+        userImage: photoUrlFor(req.user, photo),
         binomeProposalReceived: proposerIds.has(String(conversation._id))
       })));
     } catch (error) {

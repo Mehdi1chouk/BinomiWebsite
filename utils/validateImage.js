@@ -1,5 +1,4 @@
 const sharp = require('sharp');
-const fs = require('fs');
 
 // Accepted formats, with the largest picture allowed for each, in megapixels.
 // A tiny file can hold a gigantic picture: opening a 4 KB AVIF of 225
@@ -33,11 +32,4 @@ const photoProblem = async (filePath) => {
   return null;
 };
 
-// Same, and deletes the refused file so it never lingers on disk.
-const rejectBadPhoto = async (filePath) => {
-  const problem = await photoProblem(filePath);
-  if (problem) fs.unlink(filePath, () => {});
-  return problem;
-};
-
-module.exports = { photoProblem, rejectBadPhoto };
+module.exports = { photoProblem };
