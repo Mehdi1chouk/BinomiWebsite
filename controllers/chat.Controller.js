@@ -1,4 +1,5 @@
 const ChatModel = require('../models/Chat.model');
+const NotificationModel = require('../models/Notification.model');
 const UserModel = require("../models/User.model");
 const { getIO } = require('../socketio'); // Import Socket.IO instance
 const mongoose = require('mongoose');
@@ -129,7 +130,19 @@ exports.getConversations = async (req, res) => {
         }
       ]);
 
-      res.status(200).json(conversations);
+      // Who is waiting for this user's answer to a binôme proposal, so the
+      // list can show it without opening each conversation.
+      const proposers = await NotificationModel.distinct('sender', {
+        receiver: userId,
+        type: 'binome',
+        status: 'pending'
+      });
+      const proposerIds = new Set(proposers.map(String));
+
+      res.status(200).json(conversations.map((conversation) => ({
+        ...conversation,
+        binomeProposalReceived: proposerIds.has(String(conversation._id))
+      })));
     } catch (error) {
       console.error('Error getting conversations:', error);
       res.status(500).json({

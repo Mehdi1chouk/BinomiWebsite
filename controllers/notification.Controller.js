@@ -590,6 +590,10 @@ const acceptNotification = async (req, res) => {
         return res.status(404).json({ message: 'Notification not found' });
       }
 
+      // Delete the original pending notification. Before telling the sender:
+      // their page reloads the status at once and must not still find it.
+      await NotificationModel.deleteOne({ _id: notificationId });
+
       // Only an actual pending request (contact/binome) being turned down
       // notifies the original sender — dismissing a purely informational
       // notification (alert, binome-accepted) isn't "rejecting" anyone.
@@ -624,9 +628,6 @@ const acceptNotification = async (req, res) => {
           url: '/app/notifications'
         }).catch(() => {});
       }
-
-      // Delete the original pending notification
-      await NotificationModel.deleteOne({ _id: notificationId });
 
       res.status(200).json({
         message: 'Notification refused successfully'
