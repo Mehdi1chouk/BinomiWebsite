@@ -56,7 +56,7 @@ const discardIfRefused = (req, res, next) => {
 // Liveness test photos: small webcam frames, only needed for one check. Kept
 // in memory, never written to disk — UsersImages is publicly served.
 const uploadLivePhotos = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 3 } });
-const { verifytoken, requireAdmin, requireVerified } = require('./middlewares/AuthMiddleWare')
+const { verifytoken, requireAdmin, requireVerified, requireNotPaused } = require('./middlewares/AuthMiddleWare')
 const reportController = require('./controllers/report.Controller');
 const feedbackController = require('./controllers/feedback.Controller');
 const adminController = require('./controllers/admin.Controller');
@@ -215,9 +215,9 @@ module.exports = (server) => {
 
     //notifications
     // For sending a notification
-    server.post('/notif', verifytoken, requireVerified, notifController.sendNotification);
+    server.post('/notif', verifytoken, requireVerified, requireNotPaused, notifController.sendNotification);
     server.post('/notif/binome', verifytoken, requireVerified, notifController.proposeBinome);
-    server.post('/notif/interest', verifytoken, requireVerified, interestLimiter, notifController.sendInterest);
+    server.post('/notif/interest', verifytoken, requireVerified, requireNotPaused, interestLimiter, notifController.sendInterest);
     server.get('/notifications', verifytoken, notifController.getNotifications);
     server.get('/notifications/unread-count', verifytoken, notifController.getUnreadNotificationsCount);
     server.post('/notifications/mark-all-read', verifytoken, notifController.markAllNotificationsAsRead);

@@ -305,8 +305,9 @@ const toggleVisibility = async (req, res) => {
         if (!user) {
             return res.status(404).json({ success: false, message: 'User not found' });
         }
-        if (!user.isVerified) {
-            return res.status(403).json({ success: false, message: 'Vérifiez votre profil avant de pouvoir le masquer.' });
+        // Coming back is always possible, even if no longer verified.
+        if (!user.isVerified && req.body.isHidden) {
+            return res.status(403).json({ success: false, message: 'Vérifiez votre profil avant de pouvoir mettre votre recherche en pause.' });
         }
 
         user.isHidden = !!req.body.isHidden;

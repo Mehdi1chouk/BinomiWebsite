@@ -19,7 +19,7 @@ exports.verifytoken = async (req, res, next) => {
         // request (not trusted from the token payload) so a ban or role
         // change takes effect immediately, without waiting for the token
         // to expire or the user to log in again.
-        const user = await UserModel.findById(decoded._id).select('role isBanned banReason suspendedUntil suspendReason tokenVersion isVerified');
+        const user = await UserModel.findById(decoded._id).select('role isBanned banReason suspendedUntil suspendReason tokenVersion isVerified isHidden');
         if (!user) {
             return res.status(401).send({ 'UnAuthorized': "Invalid Token" });
         }
@@ -36,7 +36,7 @@ exports.verifytoken = async (req, res, next) => {
             return res.status(403).send(suspendedAnswer(user));
         }
 
-        req.user = { ...decoded, role: user.role, isVerified: user.isVerified };
+        req.user = { ...decoded, role: user.role, isVerified: user.isVerified, isHidden: user.isHidden };
         return next();
     } catch (err) {
         return res.status(401).send({ 'UnAuthorized': "Invalid Token" });
@@ -46,6 +46,17 @@ exports.verifytoken = async (req, res, next) => {
 exports.requireAdmin = (req, res, next) => {
     if (req.user?.role !== 'admin') {
         return res.status(403).send({ message: 'Accès administrateur requis' });
+    }
+    next();
+}
+
+// To contact others, one must be visible too.
+exports.requireNotPaused = (req, res, next) => {
+    if (req.user?.isHidden) {
+        return res.status(403).send({
+            message: 'Votre profil est en pause. Réactivez-le pour envoyer une demande.',
+            paused: true
+        });
     }
     next();
 }
