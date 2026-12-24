@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken')
 const UserModel = require('../models/User.model')
+const { isSuspended, suspendedAnswer } = require('../utils/userAccess')
 
 exports.verifytoken = async (req, res, next) => {
     let token = req.headers['authorization'] || req.headers['access'] || req.body.token;
@@ -18,7 +19,7 @@ exports.verifytoken = async (req, res, next) => {
         // request (not trusted from the token payload) so a ban or role
         // change takes effect immediately, without waiting for the token
         // to expire or the user to log in again.
-        const user = await UserModel.findById(decoded._id).select('role isBanned banReason tokenVersion isVerified');
+        const user = await UserModel.findById(decoded._id).select('role isBanned banReason suspendedUntil suspendReason tokenVersion isVerified');
         if (!user) {
             return res.status(401).send({ 'UnAuthorized': "Invalid Token" });
         }
@@ -29,6 +30,10 @@ exports.verifytoken = async (req, res, next) => {
                 message: user.banReason || 'Votre compte a été banni.',
                 banned: true
             });
+        }
+
+        if (isSuspended(user)) {
+            return res.status(403).send(suspendedAnswer(user));
         }
 
         req.user = { ...decoded, role: user.role, isVerified: user.isVerified };

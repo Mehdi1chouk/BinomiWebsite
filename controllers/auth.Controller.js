@@ -6,6 +6,7 @@ const uuid = require('uuid');
 const { transporter } = require('./config')
 const socketIO = require('../socketio');
 let io;
+const { isSuspended, suspendedAnswer } = require('../utils/userAccess');
 const BannedEmailModel = require('../models/BannedEmail.model')
 const { compressImage } = require('../utils/compressImage');
 const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
@@ -60,6 +61,10 @@ exports.login = async (req, res) => {
     const isMatch = await bcrypt.compare(password, passwordUserInDb);
     if (!isMatch) {
       return res.status(422).send({ message: 'Mot de passe incorrect.' });
+    }
+
+    if (isSuspended(user)) {
+      return res.status(403).send(suspendedAnswer(user));
     }
 
     const token = jwt.sign({ _id: user._id, role: user.role, tokenVersion: user.tokenVersion }, process.env.SECRET, { expiresIn: JWT_EXPIRES_IN });
@@ -175,8 +180,9 @@ exports.register = async (req, res) => {
       });
     }
 
-    // 6. Check if email is banned
-    const bannedEmail = await BannedEmailModel.findOne({ email: req.body.email });
+    // 6. Check if email is banned, however it is typed (capitals, spaces)
+    const bannedEmail = await BannedEmailModel.findOne({ email: req.body.email.trim() })
+      .collation({ locale: 'en', strength: 2 });
     if (bannedEmail) {
       return res.status(403).send({ 
         message: 'Cette adresse email est interdite d\'inscription.',

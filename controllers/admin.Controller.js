@@ -12,6 +12,8 @@ const { API_BASE_URL } = require('../utils/apiBaseUrl');
 const { deleteUploadedFile, deleteUploadedFiles } = require('../utils/deleteUploadedFile');
 const { sendPushToUser, sendPushToUsers } = require('../utils/sendPushNotification');
 
+const { isSuspended, suspensionEnd } = require('../utils/userAccess');
+
 const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\/g, '/')}` : null);
 
 // req.user (from the JWT) only carries _id/role/tokenVersion, not a display
@@ -33,18 +35,62 @@ const logAdminAction = async (adminId, action, targetType, targetId, details) =>
   }
 };
 
+// Reports from before they could be closed have no status: they are open.
+const CLOSED = ['handled', 'dismissed'];
+const OPEN_REPORT = { status: { $nin: CLOSED } };
+
+// Small pages, so the lists stay fast however many there are. A page past the
+// end (its last item was just deleted) gives the last one.
+const PAGE_SIZE = 20;
+const pageOf = (asked, total) => Math.min(Math.max(parseInt(asked, 10) || 1, 1), Math.max(Math.ceil(total / PAGE_SIZE), 1));
+
+const searchRegex = (query) => {
+  const text = typeof query === 'string' ? query.trim() : '';
+  return text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+};
+
+const readReason = (reason) => {
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  return text.length <= 500 ? text : '';
+};
+
+// A message from the administration: in the app, live, and as a push.
+// 'alert' is shown as a warning, 'info' as a neutral message.
+const sendAdminMessage = async (adminId, userId, message, title, type = 'alert') => {
+  const notification = await NotificationModel.create({
+    sender: adminId,
+    receiver: userId,
+    message,
+    type,
+    status: 'accepted',
+  });
+
+  getIO().to(userId.toString()).emit('receive_notification', {
+    _id: notification._id,
+    sender: { _id: adminId, firstname: 'Administration' },
+    receiverId: userId,
+    message,
+    createdAt: notification.createdAt,
+    type,
+  });
+
+  sendPushToUser(userId, { title, body: message, url: '/app/notifications' }).catch(() => {});
+};
+
 // One row per reported user, with how many reports they've accumulated —
-// this is the admin dashboard's main list.
+// this is the admin dashboard's main list. ?status=closed gives the reports
+// already dealt with, otherwise those waiting for a decision.
 exports.getReportedUsers = async (req, res) => {
   try {
     const grouped = await ReportModel.aggregate([
+      { $match: req.query.status === 'closed' ? { status: { $in: CLOSED } } : OPEN_REPORT },
       { $group: { _id: '$reportedUserId', reportCount: { $sum: 1 }, lastReportAt: { $max: '$createdAt' } } },
       { $sort: { reportCount: -1, lastReportAt: -1 } },
     ]);
 
     const users = await Promise.all(
       grouped.map(async (entry) => {
-        const user = await UserModel.findById(entry._id).select('firstname lastname email photo gender isBanned banReason');
+        const user = await UserModel.findById(entry._id).select('firstname lastname email photo gender isBanned banReason suspendedUntil');
         if (!user) return null;
         return {
           userId: entry._id,
@@ -55,6 +101,7 @@ exports.getReportedUsers = async (req, res) => {
           gender: user.gender,
           isBanned: user.isBanned,
           banReason: user.banReason,
+          suspendedUntil: isSuspended(user) ? user.suspendedUntil : null,
           reportCount: entry.reportCount,
           lastReportAt: entry.lastReportAt,
         };
@@ -78,6 +125,7 @@ exports.getReportsForUser = async (req, res) => {
       _id: report._id,
       reason: report.reason,
       category: report.category,
+      status: report.status || 'open',
       createdAt: report.createdAt,
       reporter: report.reporterId
         ? {
@@ -96,6 +144,50 @@ exports.getReportsForUser = async (req, res) => {
   }
 };
 
+// How many reports are waiting: the number on the admin menu.
+exports.countOpenReports = async (req, res) => {
+  try {
+    const reportedUsers = await ReportModel.distinct('reportedUserId', OPEN_REPORT);
+    // Someone who deleted their own account can still have reports.
+    const existing = await UserModel.find({ _id: { $in: reportedUsers } }).distinct('_id');
+    const count = await ReportModel.countDocuments({ reportedUserId: { $in: existing }, ...OPEN_REPORT });
+    res.status(200).json({ success: true, count });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Error counting reports', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+};
+
+// Closes the open reports about someone. `upTo` is the date of the last one
+// the admin saw: a report that arrived since then stays open.
+exports.closeReports = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const { status, upTo } = req.body;
+    const limit = new Date(upTo);
+    if (!CLOSED.includes(status) || !upTo || Number.isNaN(limit.getTime())) {
+      return res.status(400).json({ success: false, message: 'Demande invalide' });
+    }
+
+    const user = await UserModel.findById(userId).select('firstname lastname');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Utilisateur introuvable' });
+    }
+
+    const { modifiedCount } = await ReportModel.updateMany(
+      { reportedUserId: userId, createdAt: { $lte: limit }, ...OPEN_REPORT },
+      { $set: { status } },
+    );
+    if (modifiedCount > 0) {
+      const label = status === 'handled' ? 'Traité' : 'Sans suite';
+      await logAdminAction(req.user._id, 'close-reports', 'user', userId, `${label} : ${user.firstname} ${user.lastname} (${modifiedCount})`);
+    }
+
+    res.status(200).json({ success: true, closed: modifiedCount });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Erreur lors de la clôture', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+};
+
 exports.sendAlert = async (req, res) => {
   try {
     const { userId } = req.params;
@@ -104,40 +196,70 @@ exports.sendAlert = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Utilisateur introuvable' });
     }
 
+    const type = req.body.type === 'info' ? 'info' : 'alert';
+    const written = typeof req.body.message === 'string' ? req.body.message.trim() : '';
+    if (written.length > 1000 || (type === 'info' && !written)) {
+      return res.status(400).json({ success: false, message: 'Merci d\'écrire un message (1000 caractères maximum)' });
+    }
+
     const message =
-      req.body.message ||
+      written ||
       "Vous avez reçu un avertissement de la part de l'administration suite à des signalements. En cas de nouveau signalement, votre compte pourra être banni.";
 
-    const notification = new NotificationModel({
-      sender: req.user._id,
-      receiver: userId,
-      message,
-      type: 'alert',
-      status: 'accepted',
-    });
-    await notification.save();
+    await sendAdminMessage(req.user._id, userId, message, type === 'info' ? 'Message de Binomy' : 'Avertissement de Binomy', type);
+    await logAdminAction(req.user._id, type === 'info' ? 'message' : 'alert', 'user', userId, message);
 
-    const io = getIO();
-    io.to(userId.toString()).emit('receive_notification', {
-      _id: notification._id,
-      sender: { _id: req.user._id, firstname: 'Administration' },
-      receiverId: userId,
-      message,
-      createdAt: notification.createdAt,
-      type: 'alert',
-    });
-
-    sendPushToUser(userId, {
-      title: 'Avertissement de Binomy',
-      body: message,
-      url: '/app/notifications'
-    }).catch(() => {});
-
-    await logAdminAction(req.user._id, 'alert', 'user', userId, message);
-
-    res.status(200).json({ success: true, message: 'Alerte envoyée' });
+    res.status(200).json({ success: true, message: 'Message envoyé' });
   } catch (error) {
     res.status(500).json({ success: false, message: "Erreur lors de l'envoi de l'alerte", error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+};
+
+// Blocks someone for 7 or 30 days, then they can come back by themselves.
+exports.suspendUser = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const { days } = req.body;
+    const reason = readReason(req.body.reason);
+    if (![7, 30].includes(days) || !reason) {
+      return res.status(400).json({ success: false, message: 'Choisissez 7 ou 30 jours et précisez une raison (500 caractères maximum)' });
+    }
+
+    const user = await UserModel.findById(userId).select('role isBanned');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Utilisateur introuvable' });
+    }
+    if (user.role === 'admin') {
+      return res.status(403).json({ success: false, message: 'Impossible de suspendre un compte administrateur' });
+    }
+    if (user.isBanned) {
+      return res.status(409).json({ success: false, message: 'Cette personne est déjà bannie' });
+    }
+
+    const suspendedUntil = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+    await UserModel.updateOne({ _id: userId }, { suspendedUntil, suspendReason: reason });
+    // Nothing left to decide about them.
+    await ReportModel.updateMany({ reportedUserId: userId, ...OPEN_REPORT }, { $set: { status: 'handled' } });
+    await logAdminAction(req.user._id, 'suspend', 'user', userId, `${days} jours, jusqu'au ${suspensionEnd(suspendedUntil)} : ${reason}`);
+
+    res.status(200).json({ success: true, suspendedUntil });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Erreur lors de la suspension', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+};
+
+exports.unsuspendUser = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const user = await UserModel.findByIdAndUpdate(userId, { $unset: { suspendedUntil: '', suspendReason: '' } });
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Utilisateur introuvable' });
+    }
+    if (isSuspended(user)) await logAdminAction(req.user._id, 'unsuspend', 'user', userId, null);
+
+    res.status(200).json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Erreur lors de la levée de la suspension', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
   }
 };
 
@@ -156,6 +278,8 @@ exports.banUser = async (req, res) => {
       isBanned: true,
       banReason,
       $inc: { tokenVersion: 1 },
+      // Replaces a suspension: unbanning must give the access back.
+      $unset: { suspendedUntil: '', suspendReason: '' },
     });
 
     await BannedEmailModel.findOneAndUpdate(
@@ -163,6 +287,9 @@ exports.banUser = async (req, res) => {
       { email: user.email, userId, reason: banReason },
       { upsert: true },
     );
+
+    // Nothing left to decide about them.
+    await ReportModel.updateMany({ reportedUserId: userId, ...OPEN_REPORT }, { $set: { status: 'handled' } });
 
     await logAdminAction(req.user._id, 'ban', 'user', userId, banReason);
 
@@ -235,8 +362,9 @@ exports.deleteUser = async (req, res) => {
       ChatModel.deleteMany({ $or: [{ sender: userId }, { receiver: userId }] }),
       ReportModel.deleteMany({ $or: [{ reporterId: userId }, { reportedUserId: userId }] }),
       PushSubscriptionModel.deleteMany({ user: userId }),
-      BannedEmailModel.deleteOne({ email: user.email }),
     ]);
+    // A banned user's email stays blocked (BannedEmail): deleting the account
+    // must not let them sign up again.
 
     deleteUploadedFile(user.photo);
     await UserModel.findByIdAndDelete(userId);
@@ -257,37 +385,35 @@ exports.searchUsers = async (req, res) => {
     const { query, status, gender } = req.query;
     const filter = { role: { $ne: 'admin' } };
 
-    if (query && query.trim()) {
-      // The query was compiled as a regex pattern verbatim — a search for
-      // "(a+)+$" or similar triggers catastrophic backtracking (ReDoS)
-      // against every firstname/lastname/email in the collection, and even
-      // an innocent search containing "(" or "[" threw a SyntaxError. Escape
-      // regex metacharacters so the query is always matched as a literal
-      // substring, same intent as before (case-insensitive partial match).
-      const escaped = query.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(escaped, 'i');
+    const regex = searchRegex(query);
+    if (regex) {
       filter.$or = [{ firstname: regex }, { lastname: regex }, { email: regex }];
     }
 
     if (status === 'banned') filter.isBanned = true;
     else if (status === 'verified') filter.isVerified = true;
     else if (status === 'unverified') filter.isVerified = { $ne: true };
+    else if (status === 'suspended') filter.suspendedUntil = { $gt: new Date() };
     else if (status === 'hidden') filter.isHidden = true;
 
     if (gender === 'male' || gender === 'female') filter.gender = gender;
 
+    const total = await UserModel.countDocuments(filter);
+    const page = pageOf(req.query.page, total);
     const users = await UserModel.find(filter)
-      .select('firstname lastname email photo gender isBanned isVerified isHidden createdAt')
-      .sort({ createdAt: -1 })
-      .limit(50)
+      .select('firstname lastname email photo gender isBanned suspendedUntil isVerified isHidden createdAt')
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * PAGE_SIZE)
+      .limit(PAGE_SIZE)
       .lean();
 
     const data = users.map((user) => ({
       ...user,
+      suspendedUntil: isSuspended(user) ? user.suspendedUntil : null,
       photo: resolvePhotoUrl(user.photo),
     }));
 
-    res.status(200).json({ success: true, data });
+    res.status(200).json({ success: true, data, total, page, pageSize: PAGE_SIZE });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Error searching users', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
   }
@@ -307,19 +433,25 @@ exports.getUserDetail = async (req, res) => {
     }
     user.photo = resolvePhotoUrl(user.photo);
 
-    const [activeRoom, archivedRooms, reports] = await Promise.all([
+    user.suspendedUntil = isSuspended(user) ? user.suspendedUntil : null;
+
+    const [activeRoom, archivedRooms, reports, history] = await Promise.all([
       RoomModel.findOne({ user_id: userId }).select('type region ville price nombreDeColocation currentOccupants').lean(),
       RoomModel.find({ user_id: null, lastOwner: userId }).select('type region ville price nombreDeColocation currentOccupants').lean(),
       ReportModel.find({ reportedUserId: userId })
         .populate('reporterId', 'firstname lastname email photo')
         .sort({ createdAt: -1 })
         .lean(),
+      // Messages, warnings, suspensions...: kept even when the person has
+      // deleted the notification.
+      AdminActionModel.find({ targetId: userId }).sort({ createdAt: -1 }).limit(50).lean(),
     ]);
 
     const formattedReports = reports.map((report) => ({
       _id: report._id,
       reason: report.reason,
       category: report.category,
+      status: report.status || 'open',
       createdAt: report.createdAt,
       reporter: report.reporterId
         ? {
@@ -339,6 +471,7 @@ exports.getUserDetail = async (req, res) => {
         activeRoom: activeRoom || null,
         archivedRooms,
         reports: formattedReports,
+        history,
       },
     });
   } catch (error) {
@@ -378,12 +511,26 @@ exports.getListings = async (req, res) => {
     if (status === 'active') filter.user_id = { $ne: null };
     else if (status === 'archived') filter.user_id = null;
 
+    // By place, type or owner.
+    const regex = searchRegex(req.query.query);
+    if (regex) {
+      const owners = await UserModel.find({ $or: [{ firstname: regex }, { lastname: regex }, { email: regex }] }).distinct('_id');
+      filter.$or = [
+        { region: regex }, { ville: regex }, { quartier: regex }, { type: regex },
+        { user_id: { $in: owners } }, { user_id: null, lastOwner: { $in: owners } },
+      ];
+    }
+
+    const total = await RoomModel.countDocuments(filter);
+    const page = pageOf(req.query.page, total);
+
     const rooms = await RoomModel.find(filter)
-      .select('type region ville quartier price user_id lastOwner nombreDeColocation currentOccupants createdAt')
+      .select('type region ville quartier price cautionnement description photos chambres lits sdb user_id lastOwner nombreDeColocation currentOccupants')
       .populate('user_id', 'firstname lastname email gender')
       .populate('lastOwner', 'firstname lastname email gender')
       .sort({ _id: -1 })
-      .limit(100)
+      .skip((page - 1) * PAGE_SIZE)
+      .limit(PAGE_SIZE)
       .lean();
 
     const data = rooms.map((room) => ({
@@ -393,13 +540,19 @@ exports.getListings = async (req, res) => {
       ville: room.ville,
       quartier: room.quartier,
       price: room.price,
+      cautionnement: room.cautionnement,
+      description: room.description,
+      photos: (room.photos ?? []).map((photo) => resolvePhotoUrl(photo.path)).filter(Boolean),
+      chambres: room.chambres,
+      lits: room.lits,
+      sdb: room.sdb,
       nombreDeColocation: room.nombreDeColocation,
       currentOccupants: room.currentOccupants,
       isArchived: !room.user_id,
       owner: room.user_id || room.lastOwner || null,
     }));
 
-    res.status(200).json({ success: true, data });
+    res.status(200).json({ success: true, data, total, page, pageSize: PAGE_SIZE });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Error fetching listings', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
   }
@@ -408,6 +561,11 @@ exports.getListings = async (req, res) => {
 exports.removeListing = async (req, res) => {
   try {
     const { roomId } = req.params;
+    const reason = readReason(req.body.reason);
+    if (!reason) {
+      return res.status(400).json({ success: false, message: 'Merci de préciser une raison (500 caractères maximum)' });
+    }
+
     const room = await RoomModel.findById(roomId);
     if (!room) {
       return res.status(404).json({ success: false, message: 'Logement introuvable' });
@@ -415,7 +573,14 @@ exports.removeListing = async (req, res) => {
 
     await RoomModel.findByIdAndDelete(roomId);
     deleteUploadedFiles(room.photos);
-    await logAdminAction(req.user._id, 'delete-room', 'room', roomId, `${room.type} - ${room.ville}`);
+    await logAdminAction(req.user._id, 'delete-room', 'room', roomId, `${room.type} - ${room.ville} : ${reason}`);
+
+    // The house is already gone: a failure here must not say otherwise.
+    const ownerId = room.user_id || room.lastOwner;
+    if (ownerId) {
+      const message = `Votre annonce (${room.type} à ${room.ville}) a été supprimée par l'administration. Raison : ${reason}`;
+      await sendAdminMessage(req.user._id, ownerId, message, 'Annonce supprimée').catch((error) => console.error('Owner not told about the removal:', error));
+    }
 
     res.status(200).json({ success: true, message: 'Logement supprimé' });
   } catch (error) {
@@ -486,6 +651,45 @@ exports.getDashboardStats = async (req, res) => {
 
 // Send an 'alert'-type notification to every user in a segment at once,
 // instead of the one-by-one flow the reports dashboard uses.
+// New sign-ups, houses and reports for each of the last 12 weeks (Monday to
+// Sunday, in Tunis), the current one included. What was deleted since then is
+// not counted.
+const WEEKS = 12;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const TUNIS_OFFSET = 60 * 60 * 1000; // UTC+1 all year
+
+exports.getWeeklyStats = async (req, res) => {
+  try {
+    const monday = new Date(Date.now() + TUNIS_OFFSET);
+    monday.setUTCHours(0, 0, 0, 0);
+    monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+    const start = new Date(monday.getTime() - TUNIS_OFFSET - (WEEKS - 1) * WEEK_MS);
+
+    const perWeek = async (Model, date, match = {}) => {
+      const rows = await Model.aggregate([
+        { $match: match },
+        { $project: { date } },
+        { $match: { date: { $gte: start } } },
+        { $group: { _id: { $floor: { $divide: [{ $subtract: ['$date', start] }, WEEK_MS] } }, count: { $sum: 1 } } },
+      ]);
+      const counts = new Array(WEEKS).fill(0);
+      for (const { _id, count } of rows) if (_id < WEEKS) counts[_id] = count;
+      return counts;
+    };
+
+    const [users, rooms, reports] = await Promise.all([
+      perWeek(UserModel, '$createdAt', { role: { $ne: 'admin' } }),
+      perWeek(RoomModel, { $toDate: '$_id' }), // houses have no date of their own
+      perWeek(ReportModel, '$createdAt'),
+    ]);
+    const weeks = Array.from({ length: WEEKS }, (_, i) => new Date(start.getTime() + i * WEEK_MS));
+
+    res.status(200).json({ success: true, data: { weeks, users, rooms, reports } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Error fetching weekly stats', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+};
+
 exports.broadcast = async (req, res) => {
   try {
     const { message, segment, gender } = req.body;

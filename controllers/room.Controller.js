@@ -4,6 +4,7 @@ const { API_BASE_URL } = require("../utils/apiBaseUrl");
 const { deleteUploadedFiles } = require("../utils/deleteUploadedFile");
 const { compressImage } = require("../utils/compressImage");
 const { photoProblem } = require("../utils/validateImage");
+const { isBlocked } = require("../utils/userAccess");
 const crypto = require('crypto');
 // Obfuscates MongoDB ObjectIds in room URLs so they aren't trivially
 // sequential/guessable — not a security boundary itself (every route here
@@ -81,9 +82,13 @@ const getAllRooms = async (req, res) => {
         const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
         const skip = (page - 1) * limit;
 
+        // Not the houses of people who are banned or suspended.
+        const blocked = await UserModel.find({ $or: [{ isBanned: true }, { suspendedUntil: { $gt: new Date() } }] }).distinct('_id');
+        const visible = { user_id: { $nin: blocked } };
+
         const [RoomsList, total] = await Promise.all([
-            RoomModel.find().sort({ _id: -1 }).skip(skip).limit(limit),
-            RoomModel.countDocuments()
+            RoomModel.find(visible).sort({ _id: -1 }).skip(skip).limit(limit),
+            RoomModel.countDocuments(visible)
         ]);
 
         // Convert the rooms data and encode IDs
@@ -551,7 +556,7 @@ const getRoomById = async (req, res) => {
         const room = await RoomModel.findById(actualRoomId)
             .populate({
                 path: 'user_id',
-                select: 'firstname lastname'
+                select: 'firstname lastname isBanned suspendedUntil'
             })
             // A room with no current owner (archived) should still show who
             // it belonged to on the details page instead of the
@@ -566,8 +571,15 @@ const getRoomById = async (req, res) => {
                 select: 'firstname lastname'
             });
 
-        if (!room) {
+        // The house of someone banned or suspended is only shown to those who
+        // live in it.
+        const livesHere = room?.occupants.some((occupant) => String(occupant._id) === String(req.user._id));
+        if (!room || (isBlocked(room.user_id) && !livesHere)) {
             return res.status(404).send({ message: 'Room not found' });
+        }
+        if (room.user_id) {
+            room.user_id.isBanned = undefined;
+            room.user_id.suspendedUntil = undefined;
         }
 
         // Convert Equipement paths to full URLs

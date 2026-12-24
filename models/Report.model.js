@@ -19,6 +19,13 @@ const ReportSchema = mongoose.Schema({
         type: String,
         enum: ['harassment', 'fake-profile', 'inappropriate-photo', 'scam', 'spam', 'other'],
         default: 'other'
+    },
+    // 'open' until an admin closes it: 'handled' (something was done) or
+    // 'dismissed' (nothing to do). Older reports have no status: they are open.
+    status: {
+        type: String,
+        enum: ['open', 'handled', 'dismissed'],
+        default: 'open'
     }
 }, {
     timestamps: true

@@ -144,9 +144,13 @@ module.exports = (server) => {
     //admin
     server.get('/admin/reported-users', verifytoken, requireAdmin, adminController.getReportedUsers);
     server.get('/admin/reports/:userId', verifytoken, requireAdmin, adminController.getReportsForUser);
+    server.patch('/admin/reports/:userId/close', verifytoken, requireAdmin, adminController.closeReports);
+    server.get('/admin/open-reports/count', verifytoken, requireAdmin, adminController.countOpenReports);
     server.post('/admin/users/:userId/alert', verifytoken, requireAdmin, adminController.sendAlert);
     server.post('/admin/users/:userId/ban', verifytoken, requireAdmin, adminController.banUser);
     server.post('/admin/users/:userId/unban', verifytoken, requireAdmin, adminController.unbanUser);
+    server.post('/admin/users/:userId/suspend', verifytoken, requireAdmin, adminController.suspendUser);
+    server.post('/admin/users/:userId/unsuspend', verifytoken, requireAdmin, adminController.unsuspendUser);
     server.delete('/admin/users/:userId', verifytoken, requireAdmin, adminController.deleteUser);
     server.get('/admin/users', verifytoken, requireAdmin, adminController.searchUsers);
     server.get('/admin/users/:userId/detail', verifytoken, requireAdmin, adminController.getUserDetail);
@@ -154,6 +158,7 @@ module.exports = (server) => {
     server.get('/admin/rooms', verifytoken, requireAdmin, adminController.getListings);
     server.delete('/admin/rooms/:roomId', verifytoken, requireAdmin, adminController.removeListing);
     server.get('/admin/stats', verifytoken, requireAdmin, adminController.getDashboardStats);
+    server.get('/admin/weekly-stats', verifytoken, requireAdmin, adminController.getWeeklyStats);
     server.post('/admin/broadcast', verifytoken, requireAdmin, adminController.broadcast);
     server.get('/admin/audit-log', verifytoken, requireAdmin, adminController.getAuditLog);
 

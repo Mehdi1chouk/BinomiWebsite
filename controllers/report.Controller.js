@@ -25,7 +25,7 @@ exports.reportUser = async (req, res) => {
             reportedUserId
         });
         
-        if (existingReport) {
+        if (existingReport && !['handled', 'dismissed'].includes(existingReport.status)) {
             return res.status(400).send({ message: 'Vous avez déjà signalé cet utilisateur' });
         }
         
@@ -39,15 +39,22 @@ exports.reportUser = async (req, res) => {
             return res.status(400).send({ message: 'Veuillez préciser la raison du signalement' });
         }
 
-        // Create the report
-        const newReport = new ReportModel({
-            reporterId,
-            reportedUserId,
-            reason: reason.trim(),
-            category: reportCategory
-        });
-
-        await newReport.save();
+        if (existingReport) {
+            // Their earlier report was closed, and there is something new: it
+            // comes back as a new one (one report per pair of users).
+            await ReportModel.updateOne(
+                { _id: existingReport._id },
+                { $set: { reason: reason.trim(), category: reportCategory, status: 'open', createdAt: new Date() } },
+                { overwriteImmutable: true }
+            );
+        } else {
+            await ReportModel.create({
+                reporterId,
+                reportedUserId,
+                reason: reason.trim(),
+                category: reportCategory
+            });
+        }
 
         // Count total reports for this user
         const reportCount = await ReportModel.countDocuments({ reportedUserId });

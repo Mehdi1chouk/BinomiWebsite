@@ -7,6 +7,7 @@ const RoomModel = require('../models/Room.model');
 const { photoUrl, photoUrlFor, photoUrlForUser } = require('../utils/photoUrl');
 const { sendPushToUser } = require('../utils/sendPushNotification');
 const { convertInterests } = require('../utils/convertInterests');
+const { notBlocked } = require('../utils/userAccess');
 
 // const sendNotification = async(req, res) => {
 //     try {
@@ -220,7 +221,7 @@ const sendInterest = async (req, res) => {
       return res.status(400).json({ message: 'receiverId invalide' });
     }
 
-    const receiver = await UserModel.findOne({ _id: receiverId, role: { $ne: 'admin' }, isBanned: { $ne: true } })
+    const receiver = await UserModel.findOne({ _id: receiverId, role: { $ne: 'admin' }, ...notBlocked() })
       .select('isVerified');
     if (!receiver) {
       return res.status(404).json({ message: 'Utilisateur introuvable' });

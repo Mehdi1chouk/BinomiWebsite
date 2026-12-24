@@ -8,11 +8,14 @@ const Schema = new mongoose.Schema({
     action: {
         type: String,
         required: true,
-        enum: ['ban', 'unban', 'alert', 'verify', 'unverify', 'delete-room', 'delete-user', 'broadcast']
+        enum: ['ban', 'unban', 'alert', 'verify', 'unverify', 'delete-room', 'delete-user', 'broadcast', 'close-reports', 'message', 'suspend', 'unsuspend']
     },
     targetType: { type: String, enum: ['user', 'room', 'broadcast'], required: true },
     targetId: { type: mongoose.Schema.Types.ObjectId },
     details: { type: String }
 }, { timestamps: true });
+
+// The history shown on a user's page.
+Schema.index({ targetId: 1, createdAt: -1 });
 
 module.exports = mongoose.model('AdminAction', Schema);

@@ -8,6 +8,7 @@ const PendingPhotoModel = require('../models/PendingPhoto.model');
 const { PENDING_MINUTES } = require('../models/PendingPhoto.model');
 const { v4: uuidv4 } = require('uuid');
 const { photoUrl, photoUrlFor } = require('../utils/photoUrl');
+const { isBlocked, notBlocked } = require('../utils/userAccess');
 const jwt = require('jsonwebtoken');
 
 let UsersList = [];
@@ -72,12 +73,14 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
         $or: [{ user_id: { $in: ids } }, { occupants: { $in: ids } }]
     })
         .select('user_id occupants nombreDeColocation')
-        .populate('user_id', 'firstname lastname photo')
-        .populate('occupants', 'firstname lastname photo')
+        .populate('user_id', 'firstname lastname photo isBanned suspendedUntil')
+        .populate('occupants', 'firstname lastname photo isBanned suspendedUntil')
         .lean();
 
     const map = new Map();
     for (const room of rooms) {
+        // The house of someone banned or suspended is not shown.
+        if (isBlocked(room.user_id)) continue;
         const isFull = room.occupants.length >= room.nombreDeColocation;
         const members = room.user_id ? [room.user_id, ...room.occupants] : [...room.occupants];
         const linkedIds = new Set(members.map((member) => member._id.toString()));
@@ -88,7 +91,7 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
             let coOccupants = [];
             if (!isFull && room.occupants.length > 0) {
                 coOccupants = members
-                    .filter((member) => member._id.toString() !== memberId)
+                    .filter((member) => member._id.toString() !== memberId && !isBlocked(member))
                     .map((member) => ({
                         _id: member._id,
                         firstname: member.firstname,
@@ -137,7 +140,7 @@ const getArchivedOwnedRoomMap = async (userIds) => {
 };
 
 // What other users may receive about someone: never their email.
-const PUBLIC_FIELDS = '-password -resetKey -resetTimeout -tokenVersion -__v -email -banReason';
+const PUBLIC_FIELDS = '-password -resetKey -resetTimeout -tokenVersion -__v -email -banReason -suspendedUntil -suspendReason';
 // Also decides who is kept when a list reaches its size limit.
 const VERIFIED_FIRST = { isVerified: -1, _id: 1 };
 
@@ -148,7 +151,7 @@ const getAll = async (req, res) => {
       // requireVerified gates in routes.js. Unverified viewers get blurred
       // photos: anyone can sign up with a false gender, so real faces are
       // only shown to people who proved who they are.
-      const query = { role: { $ne: 'admin' }, isBanned: { $ne: true }, isHidden: { $ne: true } };
+      const query = { role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true } };
 
       // Excludes password/resetKey/tokenVersion — this was previously a
       // plain find() with no projection, sending every user's bcrypt hash
@@ -338,14 +341,18 @@ const getUserById = async (req, res) => {
         user.photo = isSelf ? photoUrl(user.photo) : photoUrlFor(req.user, user.photo);
 
         // Find Room by User ID
-        const room = await RoomModel.findOne({ user_id: req.params.id })
+        // The house of someone banned or suspended is hidden with them.
+        const { isBanned, suspendedUntil } = await UserModel.findById(req.params.id).select('isBanned suspendedUntil').lean() ?? {};
+        const hideRooms = !isSelf && isBlocked({ isBanned, suspendedUntil });
+
+        const room = hideRooms ? null : await RoomModel.findOne({ user_id: req.params.id })
                                     .select('type etat region ville price user_id nombreDeColocation currentOccupants')
                                     .lean();
 
 
 
 
-        const archivedRooms = await RoomModel.find({ user_id: null, lastOwner: req.params.id })  //new
+        const archivedRooms = hideRooms ? [] : await RoomModel.find({ user_id: null, lastOwner: req.params.id })  //new
         .select('type region ville price nombreDeColocation currentOccupants')                    //new
         .lean();                                                                                 //new
 
@@ -405,7 +412,7 @@ const filterUser = async (req, res) => {
       gender // Add gender to the destructured parameters
     } = req.body;
 
-    let query = { role: { $ne: 'admin' }, isBanned: { $ne: true }, isHidden: { $ne: true } };
+    let query = { role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true } };
 
     // Basic filters
     if (governorate) query.governorate = governorate;

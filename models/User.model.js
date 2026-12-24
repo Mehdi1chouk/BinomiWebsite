@@ -31,6 +31,9 @@ const Schema = mongoose.Schema({
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
     isBanned: { type: Boolean, default: false },
     banReason: { type: String },
+    // Temporary: over once the date is past (see utils/userAccess.js).
+    suspendedUntil: { type: Date },
+    suspendReason: { type: String },
     tokenVersion: { type: Number, default: 0 },
     isVerified: { type: Boolean, default: false },
     // Self-service "pause my search" — opt out of the browse feed and filter
