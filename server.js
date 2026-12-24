@@ -99,7 +99,12 @@ mongoose.connection.on('disconnected', () => console.error('MongoDB disconnected
 mongoose.connection.on('reconnected', () => console.log('MongoDB reconnected'));
 
 mongoose.connect(process.env.DB).
-then(() => console.log('mongodb connected')).catch((err) => console.log('error connecting to', err))
+then(() => {
+    console.log('mongodb connected');
+    // From before houses could be reported: it would refuse a report about
+    // someone's house after one about them. Already gone = nothing to do.
+    require('./models/Report.model').collection.dropIndex('reporterId_1_reportedUserId_1').catch(() => {});
+}).catch((err) => console.log('error connecting to', err))
 
 
 

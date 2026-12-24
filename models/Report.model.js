@@ -26,12 +26,24 @@ const ReportSchema = mongoose.Schema({
         type: String,
         enum: ['open', 'handled', 'dismissed'],
         default: 'open'
-    }
+    },
+    // Only for a report about a house; reportedUserId is then its owner. The
+    // label stays readable once the house is deleted.
+    roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room' },
+    roomLabel: { type: String },
+    // The chat messages that the reporter chose to show. Copies: the admin
+    // never reads the conversation itself.
+    messages: [{
+        _id: false,
+        fromReporter: { type: Boolean, required: true },
+        text: { type: String, required: true },
+        sentAt: { type: Date, required: true }
+    }]
 }, {
     timestamps: true
 });
 
-// Ensure a user can only report another user once
-ReportSchema.index({ reporterId: 1, reportedUserId: 1 }, { unique: true });
+// One report per person, and one per house of that person.
+ReportSchema.index({ reporterId: 1, reportedUserId: 1, roomId: 1 }, { unique: true });
 
 module.exports = mongoose.model('Report', ReportSchema);

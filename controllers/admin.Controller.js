@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const UserModel = require('../models/User.model');
 const ReportModel = require('../models/Report.model');
 const BannedEmailModel = require('../models/BannedEmail.model');
@@ -114,29 +115,41 @@ exports.getReportedUsers = async (req, res) => {
   }
 };
 
+// Everything reported about someone, their houses included, latest first.
+const reportsAbout = async (userId) => {
+  const reports = await ReportModel.find({ reportedUserId: userId })
+    .populate('reporterId', 'firstname lastname email photo')
+    .sort({ createdAt: -1 })
+    .lean();
+  const rooms = await RoomModel.find({ _id: { $in: reports.map((report) => report.roomId).filter(Boolean) } }).distinct('_id');
+  const existing = new Set(rooms.map(String));
+
+  return reports.map((report) => ({
+    _id: report._id,
+    reason: report.reason,
+    category: report.category,
+    status: report.status || 'open',
+    createdAt: report.createdAt,
+    room: report.roomId
+      ? { _id: report.roomId, label: report.roomLabel, exists: existing.has(String(report.roomId)) }
+      : null,
+    messages: report.messages ?? [],
+    reporter: report.reporterId
+      ? {
+          _id: report.reporterId._id,
+          firstname: report.reporterId.firstname,
+          lastname: report.reporterId.lastname,
+          email: report.reporterId.email,
+          photo: resolvePhotoUrl(report.reporterId.photo),
+        }
+      : null,
+  }));
+};
+
 exports.getReportsForUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const reports = await ReportModel.find({ reportedUserId: userId })
-      .populate('reporterId', 'firstname lastname email photo')
-      .sort({ createdAt: -1 });
-
-    const data = reports.map((report) => ({
-      _id: report._id,
-      reason: report.reason,
-      category: report.category,
-      status: report.status || 'open',
-      createdAt: report.createdAt,
-      reporter: report.reporterId
-        ? {
-            _id: report.reporterId._id,
-            firstname: report.reporterId.firstname,
-            lastname: report.reporterId.lastname,
-            email: report.reporterId.email,
-            photo: resolvePhotoUrl(report.reporterId.photo),
-          }
-        : null,
-    }));
+    const data = await reportsAbout(userId);
 
     res.status(200).json({ success: true, data });
   } catch (error) {
@@ -438,31 +451,11 @@ exports.getUserDetail = async (req, res) => {
     const [activeRoom, archivedRooms, reports, history] = await Promise.all([
       RoomModel.findOne({ user_id: userId }).select('type region ville price nombreDeColocation currentOccupants').lean(),
       RoomModel.find({ user_id: null, lastOwner: userId }).select('type region ville price nombreDeColocation currentOccupants').lean(),
-      ReportModel.find({ reportedUserId: userId })
-        .populate('reporterId', 'firstname lastname email photo')
-        .sort({ createdAt: -1 })
-        .lean(),
+      reportsAbout(userId),
       // Messages, warnings, suspensions...: kept even when the person has
       // deleted the notification.
       AdminActionModel.find({ targetId: userId }).sort({ createdAt: -1 }).limit(50).lean(),
     ]);
-
-    const formattedReports = reports.map((report) => ({
-      _id: report._id,
-      reason: report.reason,
-      category: report.category,
-      status: report.status || 'open',
-      createdAt: report.createdAt,
-      reporter: report.reporterId
-        ? {
-            _id: report.reporterId._id,
-            firstname: report.reporterId.firstname,
-            lastname: report.reporterId.lastname,
-            email: report.reporterId.email,
-            photo: resolvePhotoUrl(report.reporterId.photo),
-          }
-        : null,
-    }));
 
     res.status(200).json({
       success: true,
@@ -470,7 +463,7 @@ exports.getUserDetail = async (req, res) => {
         user,
         activeRoom: activeRoom || null,
         archivedRooms,
-        reports: formattedReports,
+        reports,
         history,
       },
     });
@@ -510,6 +503,9 @@ exports.getListings = async (req, res) => {
     const filter = {};
     if (status === 'active') filter.user_id = { $ne: null };
     else if (status === 'archived') filter.user_id = null;
+
+    // One house, opened from a report.
+    if (mongoose.isValidObjectId(req.query.room)) filter._id = req.query.room;
 
     // By place, type or owner.
     const regex = searchRegex(req.query.query);
@@ -573,6 +569,7 @@ exports.removeListing = async (req, res) => {
 
     await RoomModel.findByIdAndDelete(roomId);
     deleteUploadedFiles(room.photos);
+    await ReportModel.updateMany({ roomId, ...OPEN_REPORT }, { $set: { status: 'handled' } });
     await logAdminAction(req.user._id, 'delete-room', 'room', roomId, `${room.type} - ${room.ville} : ${reason}`);
 
     // The house is already gone: a failure here must not say otherwise.
