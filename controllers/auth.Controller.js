@@ -9,6 +9,7 @@ let io;
 const BannedEmailModel = require('../models/BannedEmail.model')
 const { compressImage } = require('../utils/compressImage');
 const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
+const { parsePreferences, INVALID_PREFERENCES_MESSAGE } = require('../utils/preferences');
 const { buildActionEmailHtml, LOGO_ATTACHMENT } = require('../utils/emailTemplate');
 
 // Tokens used to never expire, so a leaked/stolen token stayed valid forever.
@@ -158,6 +159,15 @@ exports.register = async (req, res) => {
       }
     }
 
+    // Preferences (optional)
+    let preferences;
+    if (req.body.preferences) {
+      preferences = parsePreferences(req.body.preferences);
+      if (!preferences) {
+        return res.status(400).send({ message: INVALID_PREFERENCES_MESSAGE });
+      }
+    }
+
     // 5. Check if photo is uploaded
     if (!req.file) {
       return res.status(400).send({
@@ -200,17 +210,6 @@ exports.register = async (req, res) => {
     // 8. Hash password
     const privatekey = await bcrypt.genSalt(12);
     const hashedPassword = await bcrypt.hash(req.body.password, privatekey);
-
-    // Preferences arrive as a JSON string (multipart form field) — parse it
-    // back into an object before it hits the schema's nested arrays.
-    let preferences;
-    if (req.body.preferences) {
-      try {
-        preferences = JSON.parse(req.body.preferences);
-      } catch (e) {
-        preferences = undefined;
-      }
-    }
 
     // 9. Create and save new user
     // Explicit whitelist, not ...req.body: this is a public, unauthenticated

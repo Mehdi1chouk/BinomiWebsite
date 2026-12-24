@@ -3,6 +3,7 @@ const RoomModel = require('../models/Room.model')
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { compressImage } = require('../utils/compressImage');
 const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
+const { parsePreferences, INVALID_PREFERENCES_MESSAGE } = require('../utils/preferences');
 const PendingPhotoModel = require('../models/PendingPhoto.model');
 const { PENDING_MINUTES } = require('../models/PendingPhoto.model');
 const { v4: uuidv4 } = require('uuid');
@@ -224,6 +225,12 @@ const updateUser = async (req, res) => {
         const updatedData = {};
         for (const field of USER_EDITABLE_FIELDS) {
             if (req.body[field] !== undefined) updatedData[field] = req.body[field];
+        }
+        if (req.body.preferences !== undefined) {
+            updatedData.preferences = parsePreferences(req.body.preferences);
+            if (!updatedData.preferences) {
+                return res.status(400).json({ success: false, message: INVALID_PREFERENCES_MESSAGE });
+            }
         }
 
         let testRequired = false;
