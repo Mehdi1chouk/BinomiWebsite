@@ -12,10 +12,12 @@ const Schema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now }, // Timestamp
     isRead: { type: Boolean, default: false }, // Notification status (read/unread)
     status: { type: String, enum: ['pending', 'accepted', 'refused'], default: 'pending' },
-    type: { type: String, enum: ['contact', 'binome', 'alert', 'binome-accepted', 'binome-removed', 'contact-accepted', 'rejected', 'house-archived', 'interest', 'interest-verified', 'info'], default: 'contact' },
+    type: { type: String, enum: ['contact', 'binome', 'alert', 'binome-accepted', 'binome-removed', 'contact-accepted', 'rejected', 'house-archived', 'interest', 'interest-verified', 'info', 'match-house', 'match-people'], default: 'contact' },
     // 'interest' only: the sender was told that their name will be shown once
     // the receiver is verified (see utils/convertInterests.js).
     nameWillBeShown: { type: Boolean },
+    // 'match-people' only: everyone this one alert is about (see utils/matchAlerts.js).
+    people: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
     roomId: { type: mongoose.Schema.Types.ObjectId, ref: RoomModel }
 });
 

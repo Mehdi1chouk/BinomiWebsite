@@ -412,7 +412,8 @@ const getNotifications = async(req, res) => {
             .sort({ createdAt: -1 });
 
         const resolvedNotifications = notifications.map((notification) => {
-            const plain = notification.toObject();
+            const { people, ...plain } = notification.toObject();
+            if (plain.type === 'match-people') plain.peopleCount = people?.length ?? 1;
             if (plain.type === 'interest') {
                 // Anonymous on purpose: the name must never reach the browser.
                 plain.sender = {};

@@ -12,6 +12,7 @@ const { isBlocked, notBlocked } = require('../utils/userAccess');
 const { isGovernorate } = require('../utils/governorates');
 const { buildSearch } = require('../utils/searchPeople');
 const { loadHousesByPerson } = require('../utils/houses');
+const { announce } = require('../utils/matchAlerts');
 const { rankPeople, RANK_FIELDS } = require('../utils/rankPeople');
 
 let UsersList = [];
@@ -148,7 +149,7 @@ const getArchivedOwnedRoomMap = async (userIds) => {
 };
 
 // What other users may receive about someone: never their email.
-const PUBLIC_FIELDS = '-password -resetKey -resetTimeout -tokenVersion -__v -email -banReason -suspendedUntil -suspendReason';
+const PUBLIC_FIELDS = '-password -resetKey -resetTimeout -tokenVersion -__v -email -banReason -suspendedUntil -suspendReason -matchAlerts';
 // More than anyone looks through: keeps the answer small as the site grows.
 const MAX_PEOPLE = 300;
 
@@ -288,6 +289,7 @@ const updateUser = async (req, res) => {
             { new: true, runValidators: true }
         ).select('-password -resetKey -resetTimeout -tokenVersion -__v');
         if (updatedData.photo) deleteUploadedFile(user.photo);
+        if (updatedData.targetGovernorate && updatedData.targetGovernorate !== user.targetGovernorate) announce(user._id);
 
         // 202: accepted, but the new photo is not in place yet.
         res.status(testRequired ? 202 : 200).json({ success: true, testRequired, data: result });
@@ -322,6 +324,7 @@ const toggleVisibility = async (req, res) => {
 
         user.isHidden = !!req.body.isHidden;
         await user.save();
+        if (!user.isHidden) announce(user._id); // only if it wasn't yet
 
         res.status(200).json({ success: true, isHidden: user.isHidden });
     } catch (err) {
@@ -330,6 +333,20 @@ const toggleVisibility = async (req, res) => {
             message: 'Error updating visibility',
             error: process.env.NODE_ENV === 'production' ? undefined : err.message
         });
+    }
+};
+
+const toggleMatchAlerts = async (req, res) => {
+    try {
+        if (req.user._id.toString() !== req.params.id) {
+            return res.status(403).json({ message: 'Not authorized to update this account' });
+        }
+        const enabled = !!req.body.enabled;
+        await UserModel.updateOne({ _id: req.user._id }, { $set: { matchAlerts: enabled } });
+        res.status(200).json({ enabled });
+    } catch (err) {
+        console.error('Error updating match alerts:', err);
+        res.status(500).json({ message: 'Une erreur est survenue.' });
     }
 };
 
@@ -465,4 +482,4 @@ const deleteUser = async (req, res) => {
 }
 
 
-module.exports = { getAll, updateUser, deleteUser, filterUser, getUserById, toggleVisibility }
+module.exports = { getAll, updateUser, deleteUser, filterUser, getUserById, toggleVisibility, toggleMatchAlerts }

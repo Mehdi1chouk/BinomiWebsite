@@ -49,6 +49,12 @@ const Schema = mongoose.Schema({
     // work — this only hides someone from new discovery, not from people
     // who already found them.
     isHidden: { type: Boolean, default: false },
+    // Alerts about new people and houses that match them, and what was already
+    // announced (see utils/matchAlerts.js).
+    matchAlerts: { type: Boolean, default: true },
+    announcedPlace: { type: String, select: false },
+    announcedHouses: { type: [{ _id: false, place: String, at: Date }], select: false },
+    lastPeopleAlert: { type: Date, select: false },
 }, {
     timestamps: true
 })

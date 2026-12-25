@@ -131,6 +131,7 @@ module.exports = (server) => {
     server.put('/users/:id',verifytoken,uploadmiddleware.single('photo'), discardIfRefused, photoChangeLimiter, UserController.updateUser)
     server.delete('/users/:id', verifytoken, UserController.deleteUser)
     server.patch('/users/:id/visibility', verifytoken, UserController.toggleVisibility)
+    server.patch('/users/:id/match-alerts', verifytoken, UserController.toggleMatchAlerts)
     server.post('/users/filter', verifytoken, requireVerified, UserController.filterUser);
     server.get('/users/:id', verifytoken, UserController.getUserById);
 

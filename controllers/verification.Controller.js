@@ -3,6 +3,7 @@ const LivenessTicketModel = require('../models/LivenessTicket.model');
 const PendingPhotoModel = require('../models/PendingPhoto.model');
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { convertInterests } = require('../utils/convertInterests');
+const { announce } = require('../utils/matchAlerts');
 const axios = require('axios');
 const crypto = require('crypto');
 const FormData = require('form-data');
@@ -136,6 +137,7 @@ exports.verifyFace = async (req, res) => {
       await PendingPhotoModel.deleteOne({ _id: pending._id, version: pending.version });
     }
     await convertInterests(user._id);
+    announce(user._id);
     res.status(200).json({ match: true, isVerified: true });
   } catch (error) {
     const { status, data } = error.response || {};

@@ -5,6 +5,7 @@ const { deleteUploadedFiles } = require("../utils/deleteUploadedFile");
 const { compressImage } = require("../utils/compressImage");
 const { photoProblem } = require("../utils/validateImage");
 const { isBlocked } = require("../utils/userAccess");
+const { announce } = require("../utils/matchAlerts");
 const crypto = require('crypto');
 // Obfuscates MongoDB ObjectIds in room URLs so they aren't trivially
 // sequential/guessable — not a security boundary itself (every route here
@@ -258,6 +259,7 @@ const CreateRoom = async (req, res) => {
         
         // Save the room (this will trigger Mongoose validation as well)
         await Room.save();
+        announce(req.user._id);
         
         res.status(201).json({
             message: 'Logement créé avec succès',
@@ -398,6 +400,7 @@ const updateRoom = async (req, res) => {
         );
 
         deleteUploadedFiles(removedPhotos);
+        if (result.region !== existingRoom.region) announce(req.user._id);
 
         res.send(result);
     } catch (err) {
@@ -530,6 +533,7 @@ const reactivateRoom = async (req, res) => {
             { new: true }
         );
 
+        announce(req.user._id);
         res.send({ message: 'Logement réactivé', room: result });
     } catch (error) {
         if (error.message === 'Invalid room ID') {
