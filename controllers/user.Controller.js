@@ -11,7 +11,8 @@ const { photoUrl, photoUrlFor } = require('../utils/photoUrl');
 const { isBlocked, notBlocked } = require('../utils/userAccess');
 const { isGovernorate } = require('../utils/governorates');
 const { buildSearch } = require('../utils/searchPeople');
-const jwt = require('jsonwebtoken');
+const { loadHousesByPerson } = require('../utils/houses');
+const { rankPeople, RANK_FIELDS } = require('../utils/rankPeople');
 
 let UsersList = [];
 const fs = require('fs');
@@ -148,8 +149,32 @@ const getArchivedOwnedRoomMap = async (userIds) => {
 
 // What other users may receive about someone: never their email.
 const PUBLIC_FIELDS = '-password -resetKey -resetTimeout -tokenVersion -__v -email -banReason -suspendedUntil -suspendReason';
-// Also decides who is kept when a list reaches its size limit.
-const VERIFIED_FIRST = { isVerified: -1, _id: 1 };
+// More than anyone looks through: keeps the answer small as the site grows.
+const MAX_PEOPLE = 300;
+
+// The people found by `query`, best matches for the viewer first (see
+// rankPeople.js), with what their cards need.
+const findPeople = async (query, viewer, houses) => {
+    const [me, candidates] = await Promise.all([
+        UserModel.findById(viewer._id).select(RANK_FIELDS).lean(),
+        UserModel.find({ ...query, role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true } }).select(RANK_FIELDS).lean()
+    ]);
+    const ids = rankPeople(me, candidates, houses).slice(0, MAX_PEOPLE);
+
+    // Never without PUBLIC_FIELDS: password hashes and reset keys are in there.
+    const [people, roomInfoMap, archivedOwnedRoomMap] = await Promise.all([
+        UserModel.find({ _id: { $in: ids } }).select(PUBLIC_FIELDS).lean(),
+        getRoomInfoMapForUsers(ids, viewer),
+        getArchivedOwnedRoomMap(ids),
+    ]);
+    const byId = new Map(people.map((person) => [String(person._id), person]));
+    return ids.filter((id) => byId.has(id)).map((id) => ({
+        ...byId.get(id),
+        photo: photoUrlFor(viewer, byId.get(id).photo),
+        ...(roomInfoMap.get(id) ?? EMPTY_ROOM_INFO),
+        archivedOwnedRoomId: archivedOwnedRoomMap.get(id) ?? null,
+    }));
+};
 
 const getAll = async (req, res) => {
     try {
@@ -158,35 +183,8 @@ const getAll = async (req, res) => {
       // requireVerified gates in routes.js. Unverified viewers get blurred
       // photos: anyone can sign up with a false gender, so real faces are
       // only shown to people who proved who they are.
-      const query = { role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true } };
+      const usersWithRooms = await findPeople({}, req.user, await loadHousesByPerson());
 
-      // Excludes password/resetKey/tokenVersion — this was previously a
-      // plain find() with no projection, sending every user's bcrypt hash
-      // (and active password-reset keys) to every other logged-in user on
-      // the single most frequently-hit endpoint in the app. Confirmed live
-      // before this fix. The 300 cap isn't true pagination (the home feed
-      // still needs the whole matched pool at once for client-side
-      // preference sorting and the swipe carousel) — it's a ceiling so the
-      // query/payload size can't grow without bound as the user base does;
-      // revisit with real pagination if that ever actually gets reached.
-      const usersList = await UserModel.find(query)
-        .select(PUBLIC_FIELDS)
-        .sort(VERIFIED_FIRST)
-        .limit(300)
-        .lean();
-
-      const userIds = usersList.map((user) => user._id);
-      const [roomInfoMap, archivedOwnedRoomMap] = await Promise.all([
-        getRoomInfoMapForUsers(userIds, req.user),
-        getArchivedOwnedRoomMap(userIds),
-      ]);
-      const usersWithRooms = usersList.map((user) => ({
-        ...user,
-        photo: photoUrlFor(req.user, user.photo),
-        ...(roomInfoMap.get(user._id.toString()) ?? EMPTY_ROOM_INFO),
-        archivedOwnedRoomId: archivedOwnedRoomMap.get(user._id.toString()) ?? null,
-      }));
-  
       res.status(200).json({
         success: true,
         data: usersWithRooms
@@ -416,61 +414,19 @@ const getUserById = async (req, res) => {
 
 const filterUser = async (req, res) => {
   try {
-    const { gender } = req.body;
+    const houses = await loadHousesByPerson();
+    const query = buildSearch(req.body, houses);
 
-    const query = {
-      role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true },
-      ...await buildSearch(req.body)
-    };
-
-    // Important: Add gender filter
-    // If gender is specified in the request, use it
-    // Otherwise, get the gender from the authenticated user
-    if (gender) {
-      query.gender = String(gender);
+    if (req.body.gender) {
+      query.gender = String(req.body.gender);
     } else {
-      // Get current user from token to determine their gender
-      const token = req.headers['authorization'].replace(/^Bearer\s+/, "");
-      const decoded = jwt.verify(token, process.env.SECRET);
-      const currentUser = await UserModel.findById(decoded._id);
-      if (currentUser) {
-        // Filter to show only users of the same gender
-        query.gender = currentUser.gender;
-      }
+      const currentUser = await UserModel.findById(req.user._id).select('gender').lean();
+      if (currentUser) query.gender = currentUser.gender;
     }
 
-    // Fetch users with basic filters — same password/resetKey exclusion and
-    // safety cap as getAll above, and for the same reason: this had no
-    // projection at all before, so every filtered-search result included
-    // every matched user's password hash.
-    let filteredUsers = await UserModel.find(query)
-      .select(PUBLIC_FIELDS)
-      .sort(VERIFIED_FIRST)
-      .limit(300);
+    const people = await findPeople(query, req.user, houses);
+    const filteredUsers = people.filter((person) => String(person._id) !== String(req.user._id));
 
-    // Apply room-based filters and transform photo URLs
-    const applyRoomFilters = async (users) => {
-      const ids = users.map(user => user._id);
-      const [roomInfoMap, archivedOwnedRoomMap] = await Promise.all([
-        getRoomInfoMapForUsers(ids, req.user),
-        getArchivedOwnedRoomMap(ids),
-      ]);
-      return users.map(user => ({
-        ...user.toObject(), // Convert Mongoose document to plain JavaScript object
-        photo: photoUrlFor(req.user, user.photo),
-        ...(roomInfoMap.get(user._id.toString()) ?? EMPTY_ROOM_INFO),
-        archivedOwnedRoomId: archivedOwnedRoomMap.get(user._id.toString()) ?? null,
-      }));
-    };
-
-    // Apply photo transformation to all users
-    filteredUsers = await applyRoomFilters(filteredUsers);
-
-    // Exclude current user from results
-    if (req.user && req.user._id) {
-      filteredUsers = filteredUsers.filter(user => user._id.toString() !== req.user._id.toString());
-    }
-    
     res.status(200).json(filteredUsers);
   } catch (error) {
     console.error("Error filtering users:", error);

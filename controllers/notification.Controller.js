@@ -121,6 +121,10 @@ const checkNotificationStatus = async (req, res) => {
   }
 };
 
+const MAX_REQUEST_LENGTH = 300;
+// What a request says when the sender wrote nothing themself.
+const defaultRequest = (sender) => `${sender.firstname} souhaite vous contacter`;
+
 // Updated sendNotification function to prevent duplicates
 const sendNotification = async (req, res) => {
   try {
@@ -130,7 +134,11 @@ const sendNotification = async (req, res) => {
     // that appears to come from an arbitrary third party (populated with
     // that person's real name/photo) and push it to an arbitrary victim.
     const senderId = req.user._id;
-    const { receiverId, message } = req.body;
+    const { receiverId } = req.body;
+    const written = typeof req.body.message === 'string' ? req.body.message.trim() : '';
+    if (written.length > MAX_REQUEST_LENGTH) {
+      return res.status(400).json({ message: `Votre message est trop long (${MAX_REQUEST_LENGTH} caractères maximum).` });
+    }
 
     // Verify sender and receiver exist
     const sender = await UserModel.findById(senderId);
@@ -142,6 +150,7 @@ const sendNotification = async (req, res) => {
     if (!receiver.isVerified) {
       return res.status(403).json({ message: RECEIVER_NOT_VERIFIED });
     }
+    const message = written || defaultRequest(sender);
 
     // Check if there's already a pending or accepted contact notification between these users
     const existingNotification = await NotificationModel.findOne({
@@ -598,6 +607,18 @@ const acceptNotification = async (req, res) => {
     });
 
     if (!conversation) {
+      // Starts with what the sender wrote in the request, already read here.
+      const sender = await UserModel.findById(notification.sender).select('firstname').lean();
+      if (sender && notification.message !== defaultRequest(sender)) {
+        await ChatModel.create({
+          sender: notification.sender,
+          receiver: userId,
+          message: notification.message,
+          createdAt: notification.createdAt,
+          isRead: true
+        });
+      }
+
       // Create a new conversation record (initial welcome message)
       conversation = new ChatModel({
         sender: userId,

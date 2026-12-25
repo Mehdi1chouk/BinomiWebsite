@@ -1,13 +1,9 @@
 const UserModel = require('../models/User.model');
+const { workplaceKey } = require('../utils/workplaceKey');
 
 const REFRESH_MS = 10 * 60 * 1000;
 const MAX_ANSWERS = 6;
 let known = { at: 0, places: [] };
-
-// "I.S.G  Sousse" and "isg sousse" are the same place.
-const simplify = (value) => value
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().replace(/\./g, '').replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ').trim();
 
 // Only what two people wrote at least: hides typing mistakes and anything
 // that would point to one person (this list is open to visitors signing up).
@@ -19,7 +15,7 @@ const loadPlaces = async () => {
     ]);
     const places = new Map();
     for (const { _id, count } of rows) {
-        const key = simplify(String(_id ?? ''));
+        const key = workplaceKey(_id);
         if (!key) continue;
         const place = places.get(key);
         // The first one is the spelling most people use.
@@ -31,7 +27,7 @@ const loadPlaces = async () => {
 
 const suggestWorkplaces = async (req, res) => {
     try {
-        const typed = simplify(typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '');
+        const typed = workplaceKey(typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '');
         if (typed.length < 2) return res.status(200).json({ data: [] });
 
         if (Date.now() - known.at > REFRESH_MS) {
