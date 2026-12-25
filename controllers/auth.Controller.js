@@ -11,6 +11,7 @@ const BannedEmailModel = require('../models/BannedEmail.model')
 const { compressImage } = require('../utils/compressImage');
 const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
 const { parsePreferences, INVALID_PREFERENCES_MESSAGE } = require('../utils/preferences');
+const { isGovernorate } = require('../utils/governorates');
 const { buildActionEmailHtml, LOGO_ATTACHMENT } = require('../utils/emailTemplate');
 
 // Tokens used to never expire, so a leaked/stolen token stayed valid forever.
@@ -154,6 +155,12 @@ exports.register = async (req, res) => {
       });
     }
 
+    if (!isGovernorate(req.body.targetGovernorate)) {
+      return res.status(400).send({
+        message: 'Merci de choisir le gouvernorat où vous allez habiter'
+      });
+    }
+
     // 6. Validate budget (optional — only checked when provided)
     if (req.body.budget !== undefined && req.body.budget !== '') {
       const budget = parseInt(req.body.budget);
@@ -226,7 +233,7 @@ exports.register = async (req, res) => {
     // USER_EDITABLE_FIELDS in user.Controller.js's updateUser.
     const REGISTER_FIELDS = [
       'firstname', 'lastname', 'age', 'email',
-      'gender', 'governorate', 'city', 'profession', 'workplace', 'budget'
+      'gender', 'governorate', 'city', 'targetGovernorate', 'targetCity', 'profession', 'workplace', 'budget'
     ];
     const registerData = {};
     for (const field of REGISTER_FIELDS) {

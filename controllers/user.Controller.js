@@ -9,6 +9,8 @@ const { PENDING_MINUTES } = require('../models/PendingPhoto.model');
 const { v4: uuidv4 } = require('uuid');
 const { photoUrl, photoUrlFor } = require('../utils/photoUrl');
 const { isBlocked, notBlocked } = require('../utils/userAccess');
+const { isGovernorate } = require('../utils/governorates');
+const { buildSearch } = require('../utils/searchPeople');
 const jwt = require('jsonwebtoken');
 
 let UsersList = [];
@@ -20,7 +22,9 @@ const fs = require('fs');
 // list and its "en colocation avec X" indicator work the same for either
 // role. The indicator (and its co-occupant list) only shows while the room
 // still has open spots: once full there's no one left to recruit.
-const EMPTY_ROOM_INFO = { roomId: null, coOccupants: [], roomSpotsLeft: null, isRoomOwner: false };
+const EMPTY_ROOM_INFO = { roomId: null, coOccupants: [], roomSpotsLeft: null, isRoomOwner: false, roomPlace: null };
+
+const placeOf = (room) => ({ governorate: room.region, city: room.ville });
 
 const getUserRoomInfo = async (userId, viewer) => {
     const room = await RoomModel.findOne({
@@ -72,7 +76,9 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
     const rooms = await RoomModel.find({
         $or: [{ user_id: { $in: ids } }, { occupants: { $in: ids } }]
     })
-        .select('user_id occupants nombreDeColocation')
+        .select('user_id occupants nombreDeColocation region ville')
+        // Archived houses (no user_id) first: a current one replaces them below.
+        .sort({ user_id: 1 })
         .populate('user_id', 'firstname lastname photo isBanned suspendedUntil')
         .populate('occupants', 'firstname lastname photo isBanned suspendedUntil')
         .lean();
@@ -104,7 +110,8 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
                 roomId: room._id,
                 coOccupants,
                 roomSpotsLeft: Math.max(room.nombreDeColocation - room.occupants.length, 0),
-                isRoomOwner: ownerId === memberId
+                isRoomOwner: ownerId === memberId,
+                roomPlace: ownerId ? placeOf(room) : null
             });
         }
     }
@@ -205,7 +212,7 @@ const getAll = async (req, res) => {
 // email, isHidden) is deliberately excluded — those have their own
 // dedicated, properly-guarded endpoints (verification/ban via admin routes,
 // password via updatePassword, visibility via toggleVisibility).
-const USER_EDITABLE_FIELDS = ['governorate', 'city', 'budget', 'profession', 'workplace'];
+const USER_EDITABLE_FIELDS = ['governorate', 'city', 'targetGovernorate', 'targetCity', 'budget', 'profession', 'workplace'];
 
 const updateUser = async (req, res) => {
     try {
@@ -228,6 +235,11 @@ const updateUser = async (req, res) => {
         const updatedData = {};
         for (const field of USER_EDITABLE_FIELDS) {
             if (req.body[field] !== undefined) updatedData[field] = req.body[field];
+        }
+        for (const field of ['governorate', 'targetGovernorate']) {
+            if (updatedData[field] && !isGovernorate(updatedData[field])) {
+                return res.status(400).json({ success: false, message: 'Gouvernorat inconnu.' });
+            }
         }
         if (req.body.preferences !== undefined) {
             updatedData.preferences = parsePreferences(req.body.preferences);
@@ -363,11 +375,13 @@ const getUserById = async (req, res) => {
         // "Ajouter un logement" makes sense (a second household would be
         // meaningless while you're already housed as a binôme).
         let binomeOwner = null;
+        let roomPlace = room ? placeOf(room) : null;
         if (isSelf && !room) {
             const occupiedRoom = await RoomModel.findOne({ occupants: req.params.id })
                 .populate({ path: 'user_id', select: 'firstname lastname' })
                 .lean();
             if (occupiedRoom?.user_id) {
+                roomPlace = placeOf(occupiedRoom);
                 binomeOwner = {
                     firstname: occupiedRoom.user_id.firstname,
                     lastname: occupiedRoom.user_id.lastname
@@ -378,6 +392,7 @@ const getUserById = async (req, res) => {
         user.room = room || null; // Add the room data to the user object
          user.archivedRooms = archivedRooms;                                                   //new
         user.binomeOwner = binomeOwner;
+        user.roomPlace = roomPlace;
 
         res.status(200).json({
             success: true,
@@ -401,29 +416,18 @@ const getUserById = async (req, res) => {
 
 const filterUser = async (req, res) => {
   try {
-    const {
-      searchType,
-      governorate,
-      city,
-      ageMin,
-      ageMax,
-      budgetMin,
-      budgetMax,
-      moveInDate,
-      gender // Add gender to the destructured parameters
-    } = req.body;
+    const { gender } = req.body;
 
-    let query = { role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true } };
-
-    // Basic filters
-    if (governorate) query.governorate = governorate;
-    if (city) query.city = city;
+    const query = {
+      role: { $ne: 'admin' }, ...notBlocked(), isHidden: { $ne: true },
+      ...await buildSearch(req.body)
+    };
 
     // Important: Add gender filter
     // If gender is specified in the request, use it
     // Otherwise, get the gender from the authenticated user
     if (gender) {
-      query.gender = gender;
+      query.gender = String(gender);
     } else {
       // Get current user from token to determine their gender
       const token = req.headers['authorization'].replace(/^Bearer\s+/, "");
@@ -433,18 +437,6 @@ const filterUser = async (req, res) => {
         // Filter to show only users of the same gender
         query.gender = currentUser.gender;
       }
-    }
-
-    if (ageMin || ageMax) {
-      query.age = {};
-      if (ageMin) query.age.$gte = ageMin;
-      if (ageMax) query.age.$lte = ageMax;
-    }
-
-    if (budgetMin || budgetMax) {
-      query.budget = {};
-      if (budgetMin) query.budget.$gte = budgetMin;
-      if (budgetMax) query.budget.$lte = budgetMax;
     }
 
     // Fetch users with basic filters — same password/resetKey exclusion and
@@ -470,40 +462,6 @@ const filterUser = async (req, res) => {
         archivedOwnedRoomId: archivedOwnedRoomMap.get(user._id.toString()) ?? null,
       }));
     };
-
-    // One query for every candidate's own room instead of one query per user.
-    const getOwnRoomMap = async (users) => {
-      const rooms = await RoomModel.find({ user_id: { $in: users.map(user => user._id) } })
-        .select('user_id')
-        .lean();
-      return new Map(rooms.map(room => [room.user_id.toString(), room]));
-    };
-
-    const filterByRoom = async (users, hasRoom) => {
-      const ownRoomMap = await getOwnRoomMap(users);
-      return users.filter(user => ownRoomMap.has(user._id.toString()) === hasRoom);
-    };
-
-    // Apply search type filters
-    if (searchType === "coloc") {
-      filteredUsers = await filterByRoom(filteredUsers, false);
-    } else if (searchType === "coloc-avec-chambre") {
-      filteredUsers = await filterByRoom(filteredUsers, true);
-    }
-
-    // Move-in Date filter
-    if (moveInDate && (searchType === "coloc-avec-chambre" || searchType === "les-deux")) {
-      const rooms = await RoomModel.find({
-        disponibilite: { $gte: new Date(moveInDate) }
-      }).select('_id').lean();
-      const roomIds = new Set(rooms.map(room => room._id.toString()));
-
-      const ownRoomMap = await getOwnRoomMap(filteredUsers);
-      filteredUsers = filteredUsers.filter(user => {
-        const room = ownRoomMap.get(user._id.toString());
-        return !room || roomIds.has(room._id.toString());
-      });
-    }
 
     // Apply photo transformation to all users
     filteredUsers = await applyRoomFilters(filteredUsers);

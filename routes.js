@@ -63,6 +63,7 @@ const adminController = require('./controllers/admin.Controller');
 const verificationController = require('./controllers/verification.Controller');
 const blurredPhotoController = require('./controllers/blurredPhoto.Controller');
 const pushController = require('./controllers/push.Controller');
+const workplaceController = require('./controllers/workplace.Controller');
 const rateLimit = require('express-rate-limit');
 
 // Without these, /login is wide open to brute-forcing passwords, and
@@ -114,6 +115,14 @@ const interestLimiter = rateLimit({
     legacyHeaders: false,
     message: { message: 'Vous avez signalé votre intérêt à beaucoup de personnes. Réessayez plus tard.' }
 });
+// Asked while typing, so often, but nobody types this much.
+const suggestLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 90,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Trop de demandes. Réessayez dans une minute.' }
+});
 module.exports = (server) => {
 
 
@@ -124,6 +133,9 @@ module.exports = (server) => {
     server.patch('/users/:id/visibility', verifytoken, UserController.toggleVisibility)
     server.post('/users/filter', verifytoken, requireVerified, UserController.filterUser);
     server.get('/users/:id', verifytoken, UserController.getUserById);
+
+    // No account needed: used on the sign-up page.
+    server.get('/workplaces', suggestLimiter, workplaceController.suggestWorkplaces);
 
     server.post('/report', verifytoken, requireVerified, authFormLimiter, reportController.reportUser);
 

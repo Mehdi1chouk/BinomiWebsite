@@ -12,8 +12,14 @@ const Schema = mongoose.Schema({
     email: { type: String, required: true, unique: true },
     password: { type: String, required: true },
     gender: { type: String, required: true },
+    // Where the person comes from.
     governorate: { type: String, required: true },
     city: { type: String, required: true },
+    // Where they are going to live. Empty for accounts made before this
+    // question existed; the city is optional. For someone living in a house of
+    // the site, the house's own place is shown instead.
+    targetGovernorate: { type: String, default: '' },
+    targetCity: { type: String, default: '', trim: true, maxlength: 80 },
     profession: { type: String, required: true },
     workplace: { type: String, required: true },
     photo: { type: String, required: true },
