@@ -10,6 +10,7 @@ const { convertInterests } = require('../utils/convertInterests');
 const { haveConversation, NO_CONVERSATION_MESSAGE } = require('../utils/haveConversation');
 const { notBlocked } = require('../utils/userAccess');
 const { recordContact, recordColocation } = require('../utils/history');
+const { STILL_BINOME_MESSAGE, binomeHousesOf, leaveHouse } = require('../utils/binomeHouses');
 
 // const sendNotification = async(req, res) => {
 //     try {
@@ -495,6 +496,7 @@ const acceptNotification = async (req, res) => {
 
       const isAlreadyOccupant = room.occupants.some((id) => id.toString() === userId.toString());
       let willBeFull = false;
+      let stillIn = [];
       if (!isAlreadyOccupant) {
         if (room.occupants.length >= room.nombreDeColocation) {
           return res.status(409).json({ message: 'Cette colocation est déjà complète' });
@@ -508,6 +510,12 @@ const acceptNotification = async (req, res) => {
           return res.status(409).json({
             message: 'Vous avez déjà un logement actif. Archivez-le avant de rejoindre une autre colocation.'
           });
+        }
+
+        // One house at a time: still in another one, they must say they leave it.
+        stillIn = await binomeHousesOf(userId, room._id);
+        if (stillIn.length > 0 && req.body?.leaveCurrent !== true) {
+          return res.status(409).json({ message: STILL_BINOME_MESSAGE, stillIn });
         }
 
         const newOccupantCount = room.occupants.length + 1;
@@ -524,6 +532,7 @@ const acceptNotification = async (req, res) => {
           },
           ...(willBeFull ? { $unset: { user_id: '' } } : {})
         });
+        for (const house of stillIn) await leaveHouse(house._id, userId);
         await recordColocation({ ...room.toObject(), occupants: [...room.occupants, userId] }, userId);
 
         // The room's owner isn't part of this request/response cycle, so the

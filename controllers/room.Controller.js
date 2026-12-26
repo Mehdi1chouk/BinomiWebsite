@@ -1,3 +1,4 @@
+const { isValidObjectId } = require("mongoose");
 const RoomModel = require("../models/Room.model")
 const UserModel = require("../models/User.model")
 const { API_BASE_URL } = require("../utils/apiBaseUrl");
@@ -8,6 +9,7 @@ const { isBlocked } = require("../utils/userAccess");
 const { announce } = require("../utils/matchAlerts");
 const { readPosition, positionFor } = require("../utils/housePosition");
 const { FOUND_ANSWERS, recordArchive, endColocations } = require("../utils/history");
+const { STILL_BINOME_MESSAGE, leaveHouse } = require("../utils/binomeHouses");
 
 const INVALID_POSITION_MESSAGE = "La position sur la carte est invalide. Placez le point en Tunisie.";
 const crypto = require('crypto');
@@ -132,9 +134,8 @@ const CreateRoom = async (req, res) => {
             return res.status(409).json({ message: 'Vous avez déjà un logement actif.' });
         }
 
-        const occupiedRoom = await RoomModel.findOne({ occupants: req.user._id });
-        if (occupiedRoom) {
-            return res.status(409).json({ message: 'Vous êtes déjà le binôme de quelqu\'un — vous ne pouvez pas ajouter de logement tant que vous êtes colocataire.' });
+        if (await RoomModel.exists({ occupants: req.user._id })) {
+            return res.status(409).json({ message: STILL_BINOME_MESSAGE });
         }
 
         // Manual validation before creating the room
@@ -539,6 +540,9 @@ const reactivateRoom = async (req, res) => {
         if (activeRoom) {
             return res.status(409).send({ message: 'Vous avez déjà un logement actif. Archivez-le avant d\'en réactiver un autre.' });
         }
+        if (await RoomModel.exists({ occupants: req.user._id })) {
+            return res.status(409).send({ message: STILL_BINOME_MESSAGE });
+        }
 
         const result = await RoomModel.findByIdAndUpdate(
             actualRoomId,
@@ -778,6 +782,20 @@ const decrementCurrentUserOccupants = async (req, res) => {
 // isn't full. Archiving works without an answer.
 const readFound = (body) => (FOUND_ANSWERS.includes(body?.found) ? body.found : null);
 
+// A binôme leaves the house, online or archived. Until now only the owner
+// could remove them.
+const leaveRoom = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const left = isValidObjectId(id) && await leaveHouse(id, req.user._id);
+        if (!left) return res.status(404).json({ message: 'Vous ne faites pas partie de cette colocation.' });
+        res.json({ message: 'Vous avez quitté la colocation.' });
+    } catch (error) {
+        console.error('Error leaving a house:', error);
+        res.status(500).json({ message: 'Internal server error' });
+    }
+};
+
 const archiveCurrentUserRoom = async (req, res) => {
     try {
         const userId = req.user?._id;
@@ -847,4 +865,4 @@ const getBinomeStatus = async (req, res) => {
 
 module.exports = { getRoombyUserId, CreateRoom, updateRoom, deleteRoom, getAllRooms,
     archiveRoom,reactivateRoom,getRoomById,encodeRoomId,decodeRoomId,
-archiveCurrentUserRoom,decrementCurrentUserOccupants ,incrementCurrentUserOccupants,getCurrentUserRoom,getBinomeStatus}
+leaveRoom, archiveCurrentUserRoom,decrementCurrentUserOccupants ,incrementCurrentUserOccupants,getCurrentUserRoom,getBinomeStatus}

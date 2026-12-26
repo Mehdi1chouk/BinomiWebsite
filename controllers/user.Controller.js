@@ -1,6 +1,7 @@
 const UserModel = require('../models/User.model');
 const RoomModel = require('../models/Room.model')
 const { endColocationsOf } = require('../utils/history');
+const { binomeHousesOf } = require('../utils/binomeHouses');
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { compressImage } = require('../utils/compressImage');
 const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
@@ -24,8 +25,10 @@ const fs = require('fs');
 // cases need to resolve to the same room/co-occupants info so the browse
 // list and its "en colocation avec X" indicator work the same for either
 // role. The indicator (and its co-occupant list) only shows while the room
-// still has open spots: once full there's no one left to recruit.
+// still has open spots and is online: full or archived, it recruits no one.
 const EMPTY_ROOM_INFO = { roomId: null, coOccupants: [], roomSpotsLeft: null, isRoomOwner: false, roomPlace: null };
+
+const spotsLeftIn = (room) => (room.user_id ? Math.max(room.nombreDeColocation - room.occupants.length, 0) : 0);
 
 const placeOf = (room) => ({ governorate: room.region, city: room.ville });
 
@@ -33,6 +36,7 @@ const getUserRoomInfo = async (userId, viewer) => {
     const room = await RoomModel.findOne({
         $or: [{ user_id: userId }, { occupants: userId }]
     })
+        .sort({ user_id: -1 }) // a current house before an archived one
         .select('user_id occupants nombreDeColocation')
         .populate('user_id', 'firstname lastname photo')
         .populate('occupants', 'firstname lastname photo');
@@ -41,10 +45,10 @@ const getUserRoomInfo = async (userId, viewer) => {
         return EMPTY_ROOM_INFO;
     }
 
-    const isFull = room.occupants.length >= room.nombreDeColocation;
+    const spotsLeft = spotsLeftIn(room);
     let coOccupants = [];
-    if (!isFull && room.occupants.length > 0) {
-        const members = room.user_id ? [room.user_id, ...room.occupants] : [...room.occupants];
+    if (spotsLeft > 0 && room.occupants.length > 0) {
+        const members = [room.user_id, ...room.occupants];
         coOccupants = members
             .filter((member) => member._id.toString() !== userId.toString())
             .map((member) => ({
@@ -58,7 +62,7 @@ const getUserRoomInfo = async (userId, viewer) => {
     return {
         roomId: room._id,
         coOccupants,
-        roomSpotsLeft: Math.max(room.nombreDeColocation - room.occupants.length, 0),
+        roomSpotsLeft: spotsLeft,
         // An occupant/binôme is linked to the same room (hence the same
         // roomId, co-occupants and spots-left above — all needed so their
         // card can still show "en colocation avec X" and link to the real
@@ -90,7 +94,7 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
     for (const room of rooms) {
         // The house of someone banned or suspended is not shown.
         if (isBlocked(room.user_id)) continue;
-        const isFull = room.occupants.length >= room.nombreDeColocation;
+        const spotsLeft = spotsLeftIn(room);
         const members = room.user_id ? [room.user_id, ...room.occupants] : [...room.occupants];
         const linkedIds = new Set(members.map((member) => member._id.toString()));
 
@@ -98,7 +102,7 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
 
         for (const memberId of linkedIds) {
             let coOccupants = [];
-            if (!isFull && room.occupants.length > 0) {
+            if (spotsLeft > 0 && room.occupants.length > 0) {
                 coOccupants = members
                     .filter((member) => member._id.toString() !== memberId && !isBlocked(member))
                     .map((member) => ({
@@ -112,7 +116,7 @@ const getRoomInfoMapForUsers = async (userIds, viewer) => {
             map.set(memberId, {
                 roomId: room._id,
                 coOccupants,
-                roomSpotsLeft: Math.max(room.nombreDeColocation - room.occupants.length, 0),
+                roomSpotsLeft: spotsLeft,
                 isRoomOwner: ownerId === memberId,
                 roomPlace: ownerId ? placeOf(room) : null
             });
@@ -386,28 +390,15 @@ const getUserById = async (req, res) => {
         .lean();                                                                                 //new
 
 
-        // Is this person already someone else's occupant (binôme)? Relevant
-        // only when viewing your own profile — it's what gates whether
-        // "Ajouter un logement" makes sense (a second household would be
-        // meaningless while you're already housed as a binôme).
-        let binomeOwner = null;
-        let roomPlace = room ? placeOf(room) : null;
-        if (isSelf && !room) {
-            const occupiedRoom = await RoomModel.findOne({ occupants: req.params.id })
-                .populate({ path: 'user_id', select: 'firstname lastname' })
-                .lean();
-            if (occupiedRoom?.user_id) {
-                roomPlace = placeOf(occupiedRoom);
-                binomeOwner = {
-                    firstname: occupiedRoom.user_id.firstname,
-                    lastname: occupiedRoom.user_id.lastname
-                };
-            }
-        }
+        // The houses this person is a binôme of: on your own profile only. An
+        // archived one no longer says where they live.
+        const binomeHouses = isSelf ? await binomeHousesOf(req.params.id) : [];
+        const home = room ?? binomeHouses.find((house) => house.active);
+        const roomPlace = home ? placeOf(home) : null;
 
         user.room = room || null; // Add the room data to the user object
          user.archivedRooms = archivedRooms;                                                   //new
-        user.binomeOwner = binomeOwner;
+        user.binomeHouses = binomeHouses;
         user.roomPlace = roomPlace;
 
         res.status(200).json({

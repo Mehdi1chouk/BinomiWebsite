@@ -214,6 +214,7 @@ module.exports = (server) => {
     server.get('/room/:id', verifytoken, RoomController.getRoomById);
 
     server.put("/room/archive/:id",verifytoken,RoomController.archiveRoom);
+    server.post('/room/:id/leave', verifytoken, RoomController.leaveRoom);
     server.put('/room/:id/reactivate', verifytoken, requireVerified, RoomController.reactivateRoom);
     //server.get('/room/encoded/:encodedId', RoomController.getRoomByEncodedId);
 
