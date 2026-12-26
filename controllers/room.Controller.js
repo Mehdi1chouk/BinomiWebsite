@@ -8,6 +8,7 @@ const { photoProblem } = require("../utils/validateImage");
 const { isBlocked } = require("../utils/userAccess");
 const { announce } = require("../utils/matchAlerts");
 const { readPosition, positionFor } = require("../utils/housePosition");
+const { placesProblem } = require("../utils/housePlaces");
 const { FOUND_ANSWERS, recordArchive, endColocations } = require("../utils/history");
 const { STILL_BINOME_MESSAGE, leaveHouse } = require("../utils/binomeHouses");
 
@@ -142,7 +143,7 @@ const CreateRoom = async (req, res) => {
         const validationErrors = [];
         
         // Required fields validation
-        const requiredFields = ['type', 'etat', 'disponibilite', 'region', 'ville', 'quartier', 'price', 'cautionnement', 'nombreDeColocation', 'description', 'chambres', 'lits', 'sdb'];
+        const requiredFields = ['type', 'etat', 'disponibilite', 'region', 'ville', 'quartier', 'price', 'cautionnement', 'description', 'chambres', 'lits', 'sdb'];
         
         requiredFields.forEach(field => {
             if (!req.body[field] || req.body[field] === '') {
@@ -189,7 +190,9 @@ const CreateRoom = async (req, res) => {
         }
         
         // Capacity validation
-        const capacityFields = ['chambres', 'lits', 'sdb', 'nombreDeColocation'];
+        const problem = placesProblem(req.body.nombreDeColocation);
+        if (problem) validationErrors.push(problem);
+        const capacityFields = ['chambres', 'lits', 'sdb'];
         capacityFields.forEach(field => {
             if (req.body[field] && (isNaN(req.body[field]) || Number(req.body[field]) < 1)) {
                 validationErrors.push(`${field} doit être un nombre supérieur à 0`);
@@ -329,6 +332,11 @@ const updateRoom = async (req, res) => {
         const updateData = {};
         for (const field of ROOM_EDITABLE_FIELDS) {
             if (req.body[field] !== undefined) updateData[field] = req.body[field];
+        }
+
+        if (updateData.nombreDeColocation !== undefined) {
+            const problem = placesProblem(updateData.nombreDeColocation, existingRoom);
+            if (problem) return res.status(400).json({ message: problem });
         }
 
         const position = readPosition(req.body.position, existingRoom.position);
