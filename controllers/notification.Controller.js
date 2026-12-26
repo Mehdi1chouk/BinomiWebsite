@@ -7,6 +7,7 @@ const RoomModel = require('../models/Room.model');
 const { photoUrl, photoUrlFor, photoUrlForUser } = require('../utils/photoUrl');
 const { sendPushToUser } = require('../utils/sendPushNotification');
 const { convertInterests } = require('../utils/convertInterests');
+const { haveConversation, NO_CONVERSATION_MESSAGE } = require('../utils/haveConversation');
 const { notBlocked } = require('../utils/userAccess');
 
 // const sendNotification = async(req, res) => {
@@ -282,7 +283,7 @@ const proposeBinome = async (req, res) => {
     const senderId = req.user._id;
     const { receiverId } = req.body;
 
-    if (!receiverId) {
+    if (!receiverId || !mongoose.isValidObjectId(receiverId)) {
       return res.status(400).json({ message: 'receiverId est requis' });
     }
 
@@ -298,6 +299,10 @@ const proposeBinome = async (req, res) => {
     }
     if (!receiver.isVerified) {
       return res.status(403).json({ message: RECEIVER_NOT_VERIFIED });
+    }
+
+    if (!(await haveConversation(senderId, receiverId))) {
+      return res.status(403).json({ message: NO_CONVERSATION_MESSAGE });
     }
 
     if (!room) {

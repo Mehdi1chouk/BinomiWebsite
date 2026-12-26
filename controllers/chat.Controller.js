@@ -3,6 +3,7 @@ const NotificationModel = require('../models/Notification.model');
 const UserModel = require("../models/User.model");
 const { getIO } = require('../socketio'); // Import Socket.IO instance
 const mongoose = require('mongoose');
+const { haveConversation, NO_CONVERSATION_MESSAGE } = require('../utils/haveConversation');
 const { photoUrlFor } = require('../utils/photoUrl');
 const { sendPushToUser } = require('../utils/sendPushNotification');
 
@@ -16,7 +17,7 @@ exports.sendMessage = async (req, res) => {
       const { message } = req.body;
   
       // Validate input
-      if (!mongoose.isValidObjectId(receiverId) || !message) {
+      if (!mongoose.isValidObjectId(receiverId) || typeof message !== 'string' || !message.trim()) {
         return res.status(400).json({ message: 'Invalid request' });
       }
   
@@ -24,6 +25,9 @@ exports.sendMessage = async (req, res) => {
       const receiver = await UserModel.findById(receiverId);
       if (!receiver) {
         return res.status(404).json({ message: 'User not found' });
+      }
+      if (!(await haveConversation(senderId, receiverId))) {
+        return res.status(403).json({ message: NO_CONVERSATION_MESSAGE });
       }
   
       // Save message
