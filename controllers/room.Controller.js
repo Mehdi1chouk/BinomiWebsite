@@ -6,6 +6,9 @@ const { compressImage } = require("../utils/compressImage");
 const { photoProblem } = require("../utils/validateImage");
 const { isBlocked } = require("../utils/userAccess");
 const { announce } = require("../utils/matchAlerts");
+const { readPosition, positionFor } = require("../utils/housePosition");
+
+const INVALID_POSITION_MESSAGE = "La position sur la carte est invalide. Placez le point en Tunisie.";
 const crypto = require('crypto');
 // Obfuscates MongoDB ObjectIds in room URLs so they aren't trivially
 // sequential/guessable — not a security boundary itself (every route here
@@ -202,6 +205,9 @@ const CreateRoom = async (req, res) => {
             }
         }
         
+        const position = readPosition(req.body.position);
+        if (position === false) validationErrors.push(INVALID_POSITION_MESSAGE);
+
         // If there are validation errors, return them
         if (validationErrors.length > 0) {
             return res.status(400).json({
@@ -218,6 +224,7 @@ const CreateRoom = async (req, res) => {
 
         let Room = new RoomModel({
             ...roomData,
+            ...(position && { position }),
             user_id: req.user._id,
             lastOwner: req.user._id
         });
@@ -263,7 +270,7 @@ const CreateRoom = async (req, res) => {
         
         res.status(201).json({
             message: 'Logement créé avec succès',
-            room: Room
+            room: { ...Room.toObject(), position: undefined }
         });
         
     } catch (err) {
@@ -302,7 +309,7 @@ const updateRoom = async (req, res) => {
         const actualRoomId = decodeRoomId(req.params.id);
         
         // Get the current room to compare what changed
-        const existingRoom = await RoomModel.findById(actualRoomId);
+        const existingRoom = await RoomModel.findById(actualRoomId).select('+position');
         
         if (!existingRoom) {
             return res.status(404).send({ message: 'Room not found' });
@@ -321,6 +328,12 @@ const updateRoom = async (req, res) => {
         for (const field of ROOM_EDITABLE_FIELDS) {
             if (req.body[field] !== undefined) updateData[field] = req.body[field];
         }
+
+        const position = readPosition(req.body.position, existingRoom.position);
+        if (position === false) {
+            return res.status(400).json({ message: INVALID_POSITION_MESSAGE });
+        }
+        if (position !== undefined) updateData.position = position;
 
         // Handle the etage field specifically
         if (updateData.etage === "null" || updateData.etage === "") {
@@ -558,6 +571,7 @@ const getRoomById = async (req, res) => {
         const actualRoomId = decodeRoomId(req.params.id);
         
         const room = await RoomModel.findById(actualRoomId)
+            .select('+position')
             .populate({
                 path: 'user_id',
                 select: 'firstname lastname isBanned suspendedUntil'
@@ -597,12 +611,19 @@ const getRoomById = async (req, res) => {
             photo.path ? `${API_BASE_URL}/${photo.path.replace("\\", "/")}` : null
         );
 
+        const position = await positionFor(room.position, {
+            viewerId: req.user._id,
+            ownerId: (room.user_id ?? room.lastOwner)?._id,
+            livesHere
+        });
+
         res.status(200).json({
             success: true,
             data: {
                 ...room.toObject(),
                 Equipement: equipementList,
-                photos: photoList
+                photos: photoList,
+                position
             }
         });
 

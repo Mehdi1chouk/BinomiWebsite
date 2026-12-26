@@ -128,6 +128,12 @@ const Schema = mongoose.Schema({
         required: [true, 'Le quartier est requis'],
         trim: true
     },
+    // Where it is on the map (optional). Never sent as is: see
+    // utils/housePosition.js.
+    position: {
+        type: { _id: false, lat: Number, lng: Number, shared: Boolean, shiftLat: Number, shiftLng: Number },
+        select: false
+    },
     price: {
         type: Number,
         required: [true, 'Le prix est requis'],
