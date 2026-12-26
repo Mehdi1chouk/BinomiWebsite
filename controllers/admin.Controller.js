@@ -15,6 +15,10 @@ const { deleteUploadedFile, deleteUploadedFiles } = require('../utils/deleteUplo
 const { sendPushToUser, sendPushToUsers } = require('../utils/sendPushNotification');
 
 const { isSuspended, suspensionEnd } = require('../utils/userAccess');
+const { PAGE_SIZE, pageOf, searchRegex } = require('../utils/adminLists');
+const { lastWeeks, countPerWeek } = require('../utils/weeks');
+const { endColocationsOf } = require('../utils/history');
+const { relationsOf } = require('./success.Controller');
 
 const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\/g, '/')}` : null);
 
@@ -40,16 +44,6 @@ const logAdminAction = async (adminId, action, targetType, targetId, details) =>
 // Reports from before they could be closed have no status: they are open.
 const CLOSED = ['handled', 'dismissed'];
 const OPEN_REPORT = { status: { $nin: CLOSED } };
-
-// Small pages, so the lists stay fast however many there are. A page past the
-// end (its last item was just deleted) gives the last one.
-const PAGE_SIZE = 20;
-const pageOf = (asked, total) => Math.min(Math.max(parseInt(asked, 10) || 1, 1), Math.max(Math.ceil(total / PAGE_SIZE), 1));
-
-const searchRegex = (query) => {
-  const text = typeof query === 'string' ? query.trim() : '';
-  return text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
-};
 
 const readReason = (reason) => {
   const text = typeof reason === 'string' ? reason.trim() : '';
@@ -370,6 +364,7 @@ exports.deleteUser = async (req, res) => {
     // sync — same floor decrementCurrentUserOccupants applies for the same
     // reason (room.Controller.js).
     await RoomModel.updateMany({ currentOccupants: { $lt: 0 } }, { $set: { currentOccupants: 0 } });
+    await endColocationsOf(userId);
 
     await Promise.all([
       NotificationModel.deleteMany({ $or: [{ sender: userId }, { receiver: userId }] }),
@@ -449,13 +444,14 @@ exports.getUserDetail = async (req, res) => {
 
     user.suspendedUntil = isSuspended(user) ? user.suspendedUntil : null;
 
-    const [activeRoom, archivedRooms, reports, history] = await Promise.all([
+    const [activeRoom, archivedRooms, reports, history, relations] = await Promise.all([
       RoomModel.findOne({ user_id: userId }).select('type region ville price nombreDeColocation currentOccupants').lean(),
       RoomModel.find({ user_id: null, lastOwner: userId }).select('type region ville price nombreDeColocation currentOccupants').lean(),
       reportsAbout(userId),
       // Messages, warnings, suspensions...: kept even when the person has
       // deleted the notification.
       AdminActionModel.find({ targetId: userId }).sort({ createdAt: -1 }).limit(50).lean(),
+      relationsOf(user._id),
     ]);
 
     res.status(200).json({
@@ -466,6 +462,7 @@ exports.getUserDetail = async (req, res) => {
         archivedRooms,
         reports,
         history,
+        relations,
       },
     });
   } catch (error) {
@@ -652,38 +649,16 @@ exports.getDashboardStats = async (req, res) => {
 
 // Send an 'alert'-type notification to every user in a segment at once,
 // instead of the one-by-one flow the reports dashboard uses.
-// New sign-ups, houses and reports for each of the last 12 weeks (Monday to
-// Sunday, in Tunis), the current one included. What was deleted since then is
-// not counted.
-const WEEKS = 12;
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-const TUNIS_OFFSET = 60 * 60 * 1000; // UTC+1 all year
-
+// New sign-ups, houses and reports for each of the last 12 weeks. What was
+// deleted since then is not counted.
 exports.getWeeklyStats = async (req, res) => {
   try {
-    const monday = new Date(Date.now() + TUNIS_OFFSET);
-    monday.setUTCHours(0, 0, 0, 0);
-    monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
-    const start = new Date(monday.getTime() - TUNIS_OFFSET - (WEEKS - 1) * WEEK_MS);
-
-    const perWeek = async (Model, date, match = {}) => {
-      const rows = await Model.aggregate([
-        { $match: match },
-        { $project: { date } },
-        { $match: { date: { $gte: start } } },
-        { $group: { _id: { $floor: { $divide: [{ $subtract: ['$date', start] }, WEEK_MS] } }, count: { $sum: 1 } } },
-      ]);
-      const counts = new Array(WEEKS).fill(0);
-      for (const { _id, count } of rows) if (_id < WEEKS) counts[_id] = count;
-      return counts;
-    };
-
+    const weeks = lastWeeks();
     const [users, rooms, reports] = await Promise.all([
-      perWeek(UserModel, '$createdAt', { role: { $ne: 'admin' } }),
-      perWeek(RoomModel, { $toDate: '$_id' }), // houses have no date of their own
-      perWeek(ReportModel, '$createdAt'),
+      countPerWeek(UserModel, weeks, [{ $match: { role: { $ne: 'admin' } } }], '$createdAt'),
+      countPerWeek(RoomModel, weeks, [], { $toDate: '$_id' }), // houses have no date of their own
+      countPerWeek(ReportModel, weeks, [], '$createdAt'),
     ]);
-    const weeks = Array.from({ length: WEEKS }, (_, i) => new Date(start.getTime() + i * WEEK_MS));
 
     res.status(200).json({ success: true, data: { weeks, users, rooms, reports } });
   } catch (error) {

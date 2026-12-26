@@ -60,6 +60,7 @@ const { verifytoken, requireAdmin, requireVerified, requireNotPaused } = require
 const reportController = require('./controllers/report.Controller');
 const feedbackController = require('./controllers/feedback.Controller');
 const adminController = require('./controllers/admin.Controller');
+const successController = require('./controllers/success.Controller');
 const verificationController = require('./controllers/verification.Controller');
 const blurredPhotoController = require('./controllers/blurredPhoto.Controller');
 const pushController = require('./controllers/push.Controller');
@@ -172,6 +173,8 @@ module.exports = (server) => {
     server.delete('/admin/rooms/:roomId', verifytoken, requireAdmin, adminController.removeListing);
     server.get('/admin/stats', verifytoken, requireAdmin, adminController.getDashboardStats);
     server.get('/admin/weekly-stats', verifytoken, requireAdmin, adminController.getWeeklyStats);
+    server.get('/admin/success', verifytoken, requireAdmin, successController.getSuccess);
+    server.get('/admin/households', verifytoken, requireAdmin, successController.getHouseholds);
     server.post('/admin/broadcast', verifytoken, requireAdmin, adminController.broadcast);
     server.get('/admin/audit-log', verifytoken, requireAdmin, adminController.getAuditLog);
 

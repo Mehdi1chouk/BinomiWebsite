@@ -9,6 +9,7 @@ const { sendPushToUser } = require('../utils/sendPushNotification');
 const { convertInterests } = require('../utils/convertInterests');
 const { haveConversation, NO_CONVERSATION_MESSAGE } = require('../utils/haveConversation');
 const { notBlocked } = require('../utils/userAccess');
+const { recordContact, recordColocation } = require('../utils/history');
 
 // const sendNotification = async(req, res) => {
 //     try {
@@ -523,6 +524,7 @@ const acceptNotification = async (req, res) => {
           },
           ...(willBeFull ? { $unset: { user_id: '' } } : {})
         });
+        await recordColocation({ ...room.toObject(), occupants: [...room.occupants, userId] }, userId);
 
         // The room's owner isn't part of this request/response cycle, so the
         // only way they learn their listing just got archived is a
@@ -634,6 +636,7 @@ const acceptNotification = async (req, res) => {
 
       await conversation.save();
     }
+    await recordContact(userId, notification.sender);
 
     // Let the original sender know their contact request was accepted — same
     // reasoning as the binome-accepted notification above: they have no

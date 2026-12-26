@@ -104,6 +104,7 @@ then(() => {
     // From before houses could be reported: it would refuse a report about
     // someone's house after one about them. Already gone = nothing to do.
     require('./models/Report.model').collection.dropIndex('reporterId_1_reportedUserId_1').catch(() => {});
+    require('./utils/history').fillFromPast();
 }).catch((err) => console.log('error connecting to', err))
 
 

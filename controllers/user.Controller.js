@@ -1,5 +1,6 @@
 const UserModel = require('../models/User.model');
 const RoomModel = require('../models/Room.model')
+const { endColocationsOf } = require('../utils/history');
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { compressImage } = require('../utils/compressImage');
 const { checkProfilePhoto } = require('../utils/checkProfilePhoto');
@@ -469,6 +470,7 @@ const deleteUser = async (req, res) => {
         }
 
         deleteUploadedFile(user.photo);
+        await endColocationsOf(user._id);
 
         res.send({ message: 'User deleted successfully' });
     } catch (err) {

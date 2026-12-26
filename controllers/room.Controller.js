@@ -7,6 +7,7 @@ const { photoProblem } = require("../utils/validateImage");
 const { isBlocked } = require("../utils/userAccess");
 const { announce } = require("../utils/matchAlerts");
 const { readPosition, positionFor } = require("../utils/housePosition");
+const { FOUND_ANSWERS, recordArchive, endColocations } = require("../utils/history");
 
 const INVALID_POSITION_MESSAGE = "La position sur la carte est invalide. Placez le point en Tunisie.";
 const crypto = require('crypto');
@@ -500,6 +501,7 @@ const archiveRoom = async (req, res) => {
             },
             { new: true }
         );
+        await recordArchive(result.toObject(), req.user._id, readFound(req.body));
 
         res.send({ message: "Room archived", room: result });
     } catch (error) {
@@ -546,6 +548,7 @@ const reactivateRoom = async (req, res) => {
             { new: true }
         );
 
+        await endColocations(result._id); // the house starts again empty
         announce(req.user._id);
         res.send({ message: 'Logement réactivé', room: result });
     } catch (error) {
@@ -726,6 +729,8 @@ const decrementCurrentUserOccupants = async (req, res) => {
             await updatedRoom.save();
         }
 
+        if (occupantId) await endColocations(updatedRoom._id, occupantId);
+
         // The removed occupant has no other way of finding out they lost
         // their housing — same reasoning as the binome-accepted/contact-
         // accepted notifications in notification.Controller.js.
@@ -769,9 +774,12 @@ const decrementCurrentUserOccupants = async (req, res) => {
     }
 };
 
+// "Avez-vous trouvé vos colocataires ?", asked when archiving a house that
+// isn't full. Archiving works without an answer.
+const readFound = (body) => (FOUND_ANSWERS.includes(body?.found) ? body.found : null);
+
 const archiveCurrentUserRoom = async (req, res) => {
     try {
-        console.log('req.user:', req.user);
         const userId = req.user?._id;
 
         const result = await RoomModel.findOneAndUpdate(
@@ -784,6 +792,7 @@ const archiveCurrentUserRoom = async (req, res) => {
         );
 
         if (!result) return res.status(404).send({ message: "Room not found" });
+        await recordArchive(result.toObject(), userId, readFound(req.body));
 
         res.send({ message: "Room archived", room: result });
     } catch (error) {
