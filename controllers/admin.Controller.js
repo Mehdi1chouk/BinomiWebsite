@@ -18,6 +18,7 @@ const { isSuspended, suspensionEnd } = require('../utils/userAccess');
 const { PAGE_SIZE, pageOf, searchRegex } = require('../utils/adminLists');
 const { lastWeeks, countPerWeek } = require('../utils/weeks');
 const { endColocationsOf } = require('../utils/history');
+const { forgetPerson } = require('./favorites.Controller');
 const { relationsOf } = require('./success.Controller');
 
 const resolvePhotoUrl = (photo) => (photo ? `${API_BASE_URL}/${photo.replace(/\\/g, '/')}` : null);
@@ -371,6 +372,7 @@ exports.deleteUser = async (req, res) => {
       ChatModel.deleteMany({ $or: [{ sender: userId }, { receiver: userId }] }),
       ReportModel.deleteMany({ $or: [{ reporterId: userId }, { reportedUserId: userId }] }),
       PushSubscriptionModel.deleteMany({ user: userId }),
+      forgetPerson(userId),
     ]);
     // A banned user's email stays blocked (BannedEmail): deleting the account
     // must not let them sign up again.

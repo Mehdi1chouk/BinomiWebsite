@@ -55,6 +55,8 @@ const Schema = mongoose.Schema({
     announcedPlace: { type: String, select: false },
     announcedHouses: { type: [{ _id: false, place: String, at: Date }], select: false },
     lastPeopleAlert: { type: Date, select: false },
+    // Private: only ever read by favorites.Controller.js, for their owner.
+    favorites: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], select: false },
 }, {
     timestamps: true
 })

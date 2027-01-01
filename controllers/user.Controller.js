@@ -1,6 +1,7 @@
 const UserModel = require('../models/User.model');
 const RoomModel = require('../models/Room.model')
 const { endColocationsOf } = require('../utils/history');
+const { forgetPerson } = require('./favorites.Controller');
 const { binomeHousesOf } = require('../utils/binomeHouses');
 const { deleteUploadedFile } = require('../utils/deleteUploadedFile');
 const { compressImage } = require('../utils/compressImage');
@@ -30,6 +31,8 @@ const EMPTY_ROOM_INFO = { roomId: null, coOccupants: [], roomSpotsLeft: null, is
 
 const spotsLeftIn = (room) => (room.user_id ? Math.max(room.nombreDeColocation - room.occupants.length, 0) : 0);
 
+// Its first photo only, to recognise it.
+const withCover = ({ photos, ...room }) => ({ ...room, photo: photoUrl(photos?.[0]?.path) });
 const placeOf = (room) => ({ governorate: room.region, city: room.ville });
 
 const getUserRoomInfo = async (userId, viewer) => {
@@ -379,14 +382,14 @@ const getUserById = async (req, res) => {
         const hideRooms = !isSelf && isBlocked({ isBanned, suspendedUntil });
 
         const room = hideRooms ? null : await RoomModel.findOne({ user_id: req.params.id })
-                                    .select('type etat region ville price user_id nombreDeColocation currentOccupants')
+                                    .select('type etat region ville price user_id nombreDeColocation currentOccupants photos')
                                     .lean();
 
 
 
 
         const archivedRooms = hideRooms ? [] : await RoomModel.find({ user_id: null, lastOwner: req.params.id })  //new
-        .select('type region ville price nombreDeColocation currentOccupants')                    //new
+        .select('type region ville price nombreDeColocation currentOccupants photos')                    //new
         .lean();                                                                                 //new
 
 
@@ -396,8 +399,8 @@ const getUserById = async (req, res) => {
         const home = room ?? binomeHouses.find((house) => house.active);
         const roomPlace = home ? placeOf(home) : null;
 
-        user.room = room || null; // Add the room data to the user object
-         user.archivedRooms = archivedRooms;                                                   //new
+        user.room = room && withCover(room); // Add the room data to the user object
+         user.archivedRooms = archivedRooms.map(withCover);                                                   //new
         user.binomeHouses = binomeHouses;
         user.roomPlace = roomPlace;
 
@@ -462,6 +465,7 @@ const deleteUser = async (req, res) => {
 
         deleteUploadedFile(user.photo);
         await endColocationsOf(user._id);
+        await forgetPerson(user._id);
 
         res.send({ message: 'User deleted successfully' });
     } catch (err) {

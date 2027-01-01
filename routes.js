@@ -58,6 +58,7 @@ const discardIfRefused = (req, res, next) => {
 const uploadLivePhotos = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 3 } });
 const { verifytoken, requireAdmin, requireVerified, requireNotPaused } = require('./middlewares/AuthMiddleWare')
 const reportController = require('./controllers/report.Controller');
+const favoritesController = require('./controllers/favorites.Controller');
 const feedbackController = require('./controllers/feedback.Controller');
 const adminController = require('./controllers/admin.Controller');
 const successController = require('./controllers/success.Controller');
@@ -135,6 +136,12 @@ module.exports = (server) => {
     server.patch('/users/:id/match-alerts', verifytoken, UserController.toggleMatchAlerts)
     server.post('/users/filter', verifytoken, requireVerified, UserController.filterUser);
     server.get('/users/:id', verifytoken, UserController.getUserById);
+
+    //favorites
+    server.get('/favorites', verifytoken, favoritesController.list);
+    server.post('/favorites/import', verifytoken, favoritesController.importFromBrowser);
+    server.put('/favorites/:id', verifytoken, favoritesController.add);
+    server.delete('/favorites/:id', verifytoken, favoritesController.remove);
 
     // No account needed: used on the sign-up page.
     server.get('/workplaces', suggestLimiter, workplaceController.suggestWorkplaces);

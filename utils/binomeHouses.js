@@ -3,7 +3,7 @@ const UserModel = require('../models/User.model');
 const NotificationModel = require('../models/Notification.model');
 const { getIO } = require('../socketio');
 const { sendPushToUser } = require('./sendPushNotification');
-const { photoUrlForUser } = require('./photoUrl');
+const { photoUrl, photoUrlForUser } = require('./photoUrl');
 const { endColocations } = require('./history');
 
 const STILL_BINOME_MESSAGE = 'Vous faites encore partie d\'une colocation. Quittez-la d\'abord dans « Mes logements ».';
@@ -13,7 +13,7 @@ const STILL_BINOME_MESSAGE = 'Vous faites encore partie d\'une colocation. Quitt
 // they can say.
 const binomeHousesOf = async (userId, exceptRoomId = null) => {
     const rooms = await RoomModel.find({ occupants: userId, _id: { $ne: exceptRoomId } })
-        .select('type region ville user_id lastOwner occupants')
+        .select('type region ville user_id lastOwner occupants photos')
         .populate('user_id lastOwner occupants', 'firstname')
         .lean();
     return rooms.map((room) => ({
@@ -21,6 +21,7 @@ const binomeHousesOf = async (userId, exceptRoomId = null) => {
         type: room.type,
         region: room.region,
         ville: room.ville,
+        photo: photoUrl(room.photos?.[0]?.path),
         active: !!room.user_id,
         owner: (room.user_id ?? room.lastOwner)?.firstname ?? null, // null: account deleted
         roommates: room.occupants.filter((person) => String(person._id) !== String(userId)).map((person) => person.firstname)
